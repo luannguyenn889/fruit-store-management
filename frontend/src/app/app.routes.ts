@@ -18,6 +18,7 @@ import { InventoryComponent } from './features/inventory/inventory.component';
 import { ProcurementComponent } from './features/procurement/procurement.component';
 import { UsersComponent } from './features/users/users.component';
 import { AuditLogsComponent } from './features/audit-logs/audit-logs.component';
+import { LandingComponent } from './features/landing/landing.component';
 import { ShopComponent } from './features/shop/shop.component';
 import { CustomerProfileComponent } from './features/profile/customer-profile.component';
 import { authGuard, homeRedirectGuard } from './core/guards/auth.guard';
@@ -25,7 +26,7 @@ import { roleGuard } from './core/guards/role.guard';
 import { INTERNAL_ROLES } from './core/services/auth.service';
 
 export const routes: Routes = [
-  { path: '', pathMatch: 'full', component: ShopComponent, canActivate: [homeRedirectGuard] },
+  { path: '', pathMatch: 'full', component: LandingComponent, canActivate: [homeRedirectGuard] },
   { path: 'login', component: LoginComponent },
   { path: 'register', component: RegisterComponent },
   { path: 'forgot-password', component: ForgotPasswordComponent },

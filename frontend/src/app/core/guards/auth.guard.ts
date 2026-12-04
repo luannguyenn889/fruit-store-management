@@ -27,5 +27,5 @@ export const homeRedirectGuard: CanActivateFn = () => {
     return router.createUrlTree(['/dashboard']);
   }
 
-  return router.createUrlTree(['/shop']);
+  return true;
 };
