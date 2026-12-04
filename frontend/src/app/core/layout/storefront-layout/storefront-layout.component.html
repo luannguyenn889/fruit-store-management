@@ -23,6 +23,14 @@
 
         <nav class="sf-nav desktop-nav" aria-label="Điều hướng cửa hàng">
           <a
+            routerLink="/"
+            routerLinkActive="active"
+            [routerLinkActiveOptions]="{ exact: true }"
+            class="sf-nav-link"
+          >
+            Giới thiệu
+          </a>
+          <a
             routerLink="/shop"
             routerLinkActive="active"
             [routerLinkActiveOptions]="{ exact: true }"

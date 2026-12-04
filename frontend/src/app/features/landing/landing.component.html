@@ -1,0 +1,358 @@
+<!-- ==========================================================================
+     MODULE: features/landing/landing.component.html
+     NHIỆM VỤ: Landing Page giới thiệu FruitStore (Fresh Orchard) & Kiến trúc SOA.
+     ========================================================================== -->
+
+<app-storefront-layout>
+  <div class="landing-page">
+    <!-- 1. HERO SECTION -->
+    <section class="hero-section">
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <div class="hero-pill">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span>Fresh Orchard · Hệ thống Quản lý Cửa hàng Trái cây SOA</span>
+          </div>
+
+          <h1 class="hero-title">
+            Trái cây tươi chuẩn nguồn gốc, vận hành chính xác từng lô hàng FEFO
+          </h1>
+
+          <p class="hero-desc">
+            Kết hợp trải nghiệm mua sắm minh bạch xuất xứ cho khách hàng với nền tảng
+            6 Enterprise Microservices cô lập dữ liệu, kiểm soát hạn dùng theo lô và Trợ lý AI tra cứu tồn kho thật.
+          </p>
+
+          <div class="hero-actions">
+            <a routerLink="/shop" class="cta-primary">
+              Khám phá cửa hàng
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="18" height="18" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12"/>
+                <polyline points="12 5 19 12 12 19"/>
+              </svg>
+            </a>
+            <a [routerLink]="isLoggedIn() ? '/dashboard' : '/login'" class="cta-secondary">
+              {{ isLoggedIn() ? 'Vào trang quản trị' : 'Đăng nhập hệ thống' }}
+            </a>
+          </div>
+
+          <div class="hero-trust-row">
+            <div class="trust-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+              <span>Ưu tiên xuất lô cận hạn (FEFO)</span>
+            </div>
+            <div class="trust-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/>
+                <polyline points="12 6 12 12 16 14"/>
+              </svg>
+              <span>Tồn kho &amp; giá bán thời gian thực</span>
+            </div>
+            <div class="trust-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span>Trợ lý AI nhận diện ảnh &amp; tư vấn</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="hero-art-frame">
+            <img
+              src="/images/landing-hero-orchard.jpg"
+              alt="Minh họa giỏ trái cây tươi Fresh Orchard với xoài, dâu tây, táo và bưởi da xanh"
+              class="hero-art-img"
+            />
+            <div class="floating-badge">
+              <span class="badge-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+                  <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+                </svg>
+              </span>
+              <div>
+                <div class="badge-title">Chuẩn bảo quản 2–12°C</div>
+                <div class="badge-sub">Theo dõi hạn dùng từng lô nhập</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. FEATURED PRODUCTS FROM LIVE CATALOG -->
+    <section class="section-block products-showcase">
+      <div class="section-inner">
+        <div class="section-header-row">
+          <div>
+            <h2 class="section-heading">Trái cây tươi đang mở bán</h2>
+            <p class="section-sub">Dữ liệu đồng bộ trực tiếp từ Catalog Service theo thời gian thực.</p>
+          </div>
+          <a routerLink="/shop" class="section-link">Xem tất cả sản phẩm</a>
+        </div>
+
+        @if (isLoadingProducts()) {
+          <div class="products-grid">
+            @for (i of [1, 2, 3, 4]; track i) {
+              <div class="product-skeleton"></div>
+            }
+          </div>
+        } @else if (featuredProducts().length === 0) {
+          <div class="empty-showcase">
+            <p>Hiện chưa tải được danh sách sản phẩm mẫu. Bạn có thể truy cập trực tiếp Cửa hàng để xem chi tiết.</p>
+            <a routerLink="/shop" class="cta-secondary">Mở Cửa hàng</a>
+          </div>
+        } @else {
+          <div class="products-grid">
+            @for (prod of featuredProducts(); track prod.id) {
+              <a
+                [routerLink]="['/shop']"
+                [queryParams]="{ q: prod.sku }"
+                class="featured-card"
+              >
+                <div class="featured-photo-wrap">
+                  @if (getProductImageUrl(prod); as imgUrl) {
+                    <img
+                      [src]="imgUrl"
+                      [alt]="prod.name"
+                      class="featured-photo"
+                      (error)="markImageFailed(prod.id)"
+                    />
+                  } @else {
+                    <div class="featured-placeholder">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" width="36" height="36">
+                        <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+                      </svg>
+                    </div>
+                  }
+                  <span class="origin-tag">{{ prod.origin || 'Việt Nam' }}</span>
+                </div>
+
+                <div class="featured-body">
+                  <div class="featured-cat">{{ prod.category_name || 'Trái cây tươi' }}</div>
+                  <h3 class="featured-name">{{ prod.name }}</h3>
+                  <div class="featured-storage">{{ getStorageLabel(prod.storage_condition) }}</div>
+                  <div class="featured-price-row">
+                    <span class="featured-price">{{ formatPrice(prod.price) }}</span>
+                    <span class="featured-unit">/ {{ getUnitLabel(prod.unit) }}</span>
+                  </div>
+                </div>
+              </a>
+            }
+          </div>
+        }
+      </div>
+    </section>
+
+    <!-- 3. SIX CORE CAPABILITIES -->
+    <section class="section-block capabilities-section">
+      <div class="section-inner">
+        <div class="section-center-head">
+          <h2 class="section-heading">Thiết kế chuyên biệt cho bán lẻ trái cây tươi</h2>
+          <p class="section-sub">
+            Giải quyết triệt để bài toán hạn dùng ngắn, cân lẻ khối lượng thập phân và tính nhất quán dữ liệu giữa các bộ phận.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                <line x1="12" y1="22.08" x2="12" y2="12"/>
+              </svg>
+            </div>
+            <h3>Quản lý Lô &amp; Xuất FEFO</h3>
+            <p>Tự động ưu tiên xuất kho từ các lô có hạn sử dụng gần nhất trước, cảnh báo lô cận hạn ≤ 3 ngày để giảm tối đa thất thoát.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                <line x1="12" y1="1" x2="12" y2="23"/>
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+              </svg>
+            </div>
+            <h3>Chuẩn kiểu Decimal &amp; Lịch sử giá</h3>
+            <p>Toàn bộ tiền tệ (NUMERIC 14,2) và khối lượng lẻ (NUMERIC 10,3) không dùng FLOAT; mọi lần đổi giá đều ghi PriceHistory.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </div>
+            <h3>Bảo mật RBAC &amp; Audit Log</h3>
+            <p>Kiểm soát quyền truy cập 5 vai trò tại API Gateway + từng service, chống brute-force và lưu vết thao tác quản trị bất biến.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="16" y1="13" x2="8" y2="13"/>
+                <line x1="16" y1="17" x2="8" y2="17"/>
+              </svg>
+            </div>
+            <h3>Sổ cái Kho Bất biến</h3>
+            <p>Mọi biến động nhập kho, xuất bán, hao hụt hư hỏng hay kiểm kê điều chỉnh đều ghi nhận dòng nhật ký chỉ đọc.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+            </div>
+            <h3>Trợ lý AI Gemini Streaming</h3>
+            <p>Tích hợp Function Calling đọc tồn kho và giá bán thật, hỗ trợ nhận diện ảnh trái cây qua Gemini Vision ngay góc màn hình.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                <ellipse cx="12" cy="5" rx="9" ry="3"/>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+              </svg>
+            </div>
+            <h3>Database-per-Service (SOA)</h3>
+            <p>Mỗi dịch vụ sở hữu một PostgreSQL database &amp; user riêng biệt, giao tiếp qua REST API và Correlation ID X-Request-ID.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. FEFO WORKFLOW WITH ILLUSTRATION -->
+    <section class="section-block fefo-section">
+      <div class="section-inner fefo-grid">
+        <div class="fefo-art-wrap">
+          <img
+            src="/images/landing-fefo-workflow.jpg"
+            alt="Minh họa quy trình nhập kho và sắp xếp lô hàng trái cây theo hạn sử dụng FEFO"
+            class="fefo-art-img"
+          />
+        </div>
+
+        <div class="fefo-steps-col">
+          <h2 class="section-heading">Quy trình kho FEFO khép kín 4 bước</h2>
+          <p class="section-sub">
+            Đảm bảo không bao giờ bán vượt tồn kho thực tế (Over-selling) nhờ cơ chế khóa dòng nguyên tử và giữ chỗ TTL 15 phút.
+          </p>
+
+          <ol class="workflow-list">
+            <li>
+              <span class="step-num">1</span>
+              <div>
+                <h4>Lập &amp; Chốt phiếu nhập kho</h4>
+                <p>Xác nhận nhà cung cấp, giá vốn và hạn sử dụng cho từng mặt hàng trong 1 transaction nguyên tử.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">2</span>
+              <div>
+                <h4>Sinh lô StockLot &amp; Ghi sổ cái IN</h4>
+                <p>Hệ thống tự động tạo lô hàng mới kèm trạng thái AVAILABLE / NEAR_EXPIRY / EXPIRED.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">3</span>
+              <div>
+                <h4>Phân bổ FEFO &amp; Giữ hàng 15 phút</h4>
+                <p>Khóa tạm số lượng từ lô hết hạn sớm nhất bằng Idempotency-Key chống trừ trùng.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">4</span>
+              <div>
+                <h4>Xác nhận xuất kho hoặc Giải phóng tự động</h4>
+                <p>Đơn thành công sẽ trừ tồn thật; đơn hủy hoặc quá hạn tự động hoàn về tồn khả dụng.</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. INTERACTIVE SOA ARCHITECTURE EXPLORER -->
+    <section class="section-block soa-section">
+      <div class="section-inner">
+        <div class="section-center-head">
+          <h2 class="section-heading">Kiến trúc Hướng Dịch vụ (SOA) của FruitStore</h2>
+          <p class="section-sub">Chọn từng dịch vụ bên dưới để xem ranh giới trách nhiệm, database độc lập và trạng thái triển khai.</p>
+        </div>
+
+        <div class="soa-explorer">
+          <div class="soa-tabs" role="tablist" aria-label="Danh sách các dịch vụ SOA">
+            @for (node of soaNodes; track node.id) {
+              <button
+                type="button"
+                role="tab"
+                class="soa-tab-btn"
+                [class.active]="selectedNodeId() === node.id"
+                [attr.aria-selected]="selectedNodeId() === node.id"
+                (click)="selectSoaNode(node.id)"
+              >
+                <span class="soa-tab-name">{{ node.name }}</span>
+                <span class="soa-tab-port">{{ node.port }}</span>
+              </button>
+            }
+          </div>
+
+          <div class="soa-detail-card" role="tabpanel">
+            <div class="soa-detail-top">
+              <div>
+                <div class="soa-detail-title-row">
+                  <h3>{{ selectedNode().name }}</h3>
+                  <span class="soa-port-badge">{{ selectedNode().port }}</span>
+                </div>
+                <div class="soa-db-label">Database: <code>{{ selectedNode().db }}</code></div>
+              </div>
+              <span
+                class="soa-status-pill"
+                [class.live]="selectedNode().status === 'LIVE'"
+              >
+                {{ selectedNode().statusLabel }}
+              </span>
+            </div>
+
+            <p class="soa-detail-summary">{{ selectedNode().summary }}</p>
+
+            <div class="soa-highlights">
+              @for (item of selectedNode().highlights; track item) {
+                <span class="highlight-chip">{{ item }}</span>
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. BOTTOM CTA -->
+    <section class="section-block bottom-cta-section">
+      <div class="section-inner">
+        <div class="bottom-cta-box">
+          <div>
+            <h2>Sẵn sàng trải nghiệm Fresh Orchard?</h2>
+            <p>
+              Duyệt trái cây tươi tại Cửa hàng, trò chuyện với Trợ lý AI ở góc phải dưới hoặc đăng nhập Cổng quản trị để kiểm tra kho FEFO.
+            </p>
+          </div>
+          <div class="bottom-cta-actions">
+            <a routerLink="/shop" class="cta-primary">Vào Cửa hàng ngay</a>
+            <a [routerLink]="isLoggedIn() ? '/dashboard' : '/login'" class="cta-light">
+              {{ isLoggedIn() ? 'Mở Dashboard' : 'Đăng nhập Quản trị' }}
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</app-storefront-layout>
