@@ -86,3 +86,22 @@ class ChatRepository:
 
     async def delete_session(self, chat_session: ChatSession) -> None:
         await self.session.delete(chat_session)
+
+    async def list_user_usage_payloads(
+        self, user_id: UUID
+    ) -> tuple[int, List[Optional[str]]]:
+        """Trả về (số phiên chat, danh sách token_usage_json của các phản hồi assistant)."""
+        sessions_res = await self.session.execute(
+            select(ChatSession.id).where(ChatSession.user_id == user_id)
+        )
+        session_ids = list(sessions_res.scalars().all())
+        if not session_ids:
+            return 0, []
+
+        msgs_res = await self.session.execute(
+            select(ChatMessage.token_usage_json).where(
+                ChatMessage.session_id.in_(session_ids),
+                ChatMessage.role == "assistant",
+            )
+        )
+        return len(session_ids), list(msgs_res.scalars().all())

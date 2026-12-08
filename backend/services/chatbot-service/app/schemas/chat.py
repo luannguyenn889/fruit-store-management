@@ -69,3 +69,13 @@ class ChatSessionResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ChatUsageStatsResponse(BaseModel):
+    """Thống kê mức sử dụng token AI theo người dùng hiện tại."""
+
+    session_count: int = 0
+    assistant_messages: int = 0
+    prompt_tokens: int = 0
+    candidates_tokens: int = 0
+    total_tokens: int = 0

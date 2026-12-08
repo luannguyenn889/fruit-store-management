@@ -101,10 +101,15 @@ class ToolExecutor:
 
     async def execute(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Điều phối lời gọi tool từ Gemini sang đúng endpoint REST tương ứng."""
+        if name == "list_categories":
+            return await self._list_categories()
         if name == "search_products":
             return await self._search_products(
                 query=str(args.get("query", "")),
                 limit=int(args.get("limit", 10)),
+                category_id=args.get("category_id"),
+                min_price=args.get("min_price"),
+                max_price=args.get("max_price"),
             )
         if name == "get_product_detail":
             return await self._get_product_detail(product_id=str(args.get("product_id", "")))
@@ -120,13 +125,58 @@ class ToolExecutor:
                     "message": "Chức năng xem lô cận hạn chỉ dành cho Quản lý / Nhân viên kho.",
                 }
             return await self._get_expiring_lots(days=int(args.get("days", 3)))
+        if name == "get_low_stock_products":
+            if self.user_role not in INTERNAL_INVENTORY_ROLES:
+                return {
+                    "error": "FORBIDDEN",
+                    "message": "Chức năng xem cảnh báo tồn kho thấp chỉ dành cho Quản lý / Nhân viên kho.",
+                }
+            return await self._get_low_stock_products(threshold=float(args.get("threshold", 10)))
 
         return {"error": "UNKNOWN_TOOL", "message": f"Tool '{name}' không được hỗ trợ."}
 
-    async def _search_products(self, query: str, limit: int = 10) -> Dict[str, Any]:
+    async def _list_categories(self) -> Dict[str, Any]:
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.CATALOG_SERVICE_URL}/api/v1/catalog/categories",
+                headers=self._internal_headers(),
+                params={"is_active": "true"},
+            )
+            if resp.status_code != 200:
+                return {"error": f"CATALOG_HTTP_{resp.status_code}"}
+            raw_list = resp.json()
+            categories = [
+                {
+                    "id": c.get("id"),
+                    "name": c.get("name"),
+                    "slug": c.get("slug"),
+                    "description": c.get("description"),
+                }
+                for c in raw_list
+                if isinstance(c, dict)
+            ]
+            return {"categories": categories}
+        except httpx.RequestError as exc:
+            return {"error": "CATALOG_UNAVAILABLE", "detail": str(exc)}
+
+    async def _search_products(
+        self,
+        query: str,
+        limit: int = 10,
+        category_id: Optional[str] = None,
+        min_price: Optional[Any] = None,
+        max_price: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"page": 1, "size": max(1, min(limit, 20)), "status": "ACTIVE"}
         if query.strip():
             params["q"] = query.strip()
+        if category_id:
+            params["category_id"] = str(category_id).strip()
+        if min_price is not None:
+            params["min_price"] = str(min_price)
+        if max_price is not None:
+            params["max_price"] = str(max_price)
         try:
             client = get_shared_http_client()
             resp = await client.get(
@@ -196,22 +246,33 @@ class ToolExecutor:
     async def _check_stock(
         self, product_id: Optional[str] = None, keyword: Optional[str] = None
     ) -> Dict[str, Any]:
-        products, err = await self._get_public_stock_cached()
-        if err is not None:
-            return err
-        assert products is not None
-
-        filtered = products
         if product_id:
-            filtered = [p for p in filtered if str(p.get("product_id")) == str(product_id)]
-        elif keyword:
-            kw = keyword.strip().lower()
-            filtered = [
-                p
-                for p in filtered
-                if kw in str(p.get("product_name", "")).lower()
-                or kw in str(p.get("sku", "")).lower()
-            ]
+            try:
+                client = get_shared_http_client()
+                resp = await client.get(
+                    f"{settings.INVENTORY_SERVICE_URL}/api/v1/inventory/stock/public",
+                    headers=self._internal_headers(),
+                    params={"product_id": str(product_id).strip()},
+                )
+                if resp.status_code != 200:
+                    return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
+                filtered: List[Dict[str, Any]] = resp.json().get("products", [])
+            except httpx.RequestError as exc:
+                return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
+        else:
+            products, err = await self._get_public_stock_cached()
+            if err is not None:
+                return err
+            assert products is not None
+            filtered = products
+            if keyword:
+                kw = keyword.strip().lower()
+                filtered = [
+                    p
+                    for p in filtered
+                    if kw in str(p.get("product_name", "")).lower()
+                    or kw in str(p.get("sku", "")).lower()
+                ]
 
         result_items = []
         for p in filtered[:15]:
@@ -240,5 +301,33 @@ class ToolExecutor:
             if resp.status_code != 200:
                 return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
             return resp.json()
+        except httpx.RequestError as exc:
+            return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
+
+    async def _get_low_stock_products(self, threshold: float = 10.0) -> Dict[str, Any]:
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.INVENTORY_SERVICE_URL}/api/v1/inventory/stock/summary",
+                headers=self._internal_headers(),
+            )
+            if resp.status_code != 200:
+                return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
+            products = resp.json().get("products", [])
+            safe_threshold = max(0.0, threshold)
+            low_items = []
+            for p in products:
+                qty = float(p.get("available_quantity") or 0)
+                if qty <= safe_threshold:
+                    self._upsert_product_card(p)
+                    low_items.append(
+                        {
+                            "product_id": p.get("product_id"),
+                            "sku": p.get("sku"),
+                            "product_name": p.get("product_name"),
+                            "available_quantity": p.get("available_quantity"),
+                        }
+                    )
+            return {"threshold": safe_threshold, "items": low_items[:20]}
         except httpx.RequestError as exc:
             return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}

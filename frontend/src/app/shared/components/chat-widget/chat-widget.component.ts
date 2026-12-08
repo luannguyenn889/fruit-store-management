@@ -14,7 +14,8 @@ import {
   ViewChild,
   computed,
   effect,
-  signal
+  signal,
+  untracked
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -54,10 +55,12 @@ interface UiChatMessage {
 const HIDDEN_ROUTES = ['/login', '/register', '/forgot-password', '/reset-password'];
 
 const TOOL_LABELS: Record<string, string> = {
-  search_products: 'Tra cứu danh mục',
+  list_categories: 'Danh mục trái cây',
+  search_products: 'Tra cứu sản phẩm',
   get_product_detail: 'Chi tiết sản phẩm',
   check_stock: 'Kiểm tra tồn kho',
-  get_expiring_lots: 'Kiểm tra lô cận hạn'
+  get_expiring_lots: 'Kiểm tra lô cận hạn',
+  get_low_stock_products: 'Cảnh báo tồn kho thấp'
 };
 
 @Component({
@@ -107,9 +110,16 @@ export class ChatWidgetComponent implements OnDestroy {
   isInternalStaff = computed(() =>
     this.authService.hasRole('ADMIN', 'MANAGER', 'WAREHOUSE')
   );
+  activeRoleKey = computed<'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'>(() => {
+    if (this.authService.hasRole('WAREHOUSE')) return 'WAREHOUSE';
+    if (this.authService.hasRole('ADMIN', 'MANAGER')) return 'MANAGER';
+    if (this.authService.hasRole('STAFF')) return 'STAFF';
+    return 'CUSTOMER';
+  });
 
   private routerSub: Subscription;
   private activeStreamSub?: Subscription;
+  private lastRoleKey: 'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER';
 
   constructor(
     private chatbotService: ChatbotService,
@@ -122,12 +132,72 @@ export class ChatWidgetComponent implements OnDestroy {
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
       .subscribe(e => this.updateVisibility(e.urlAfterRedirects));
 
+    const initialRole = this.activeRoleKey();
+    this.lastRoleKey = initialRole;
+    this.messages.set([this.createMessage('assistant', this.getRoleGreeting(initialRole))]);
+    this.suggestions.set(this.getRoleSuggestions(initialRole));
+
+    effect(() => {
+      const roleKey = this.activeRoleKey();
+      if (roleKey !== this.lastRoleKey) {
+        this.lastRoleKey = roleKey;
+        untracked(() => {
+          if (!this.sessionId() && this.messages().length <= 1) {
+            this.messages.set([this.createMessage('assistant', this.getRoleGreeting(roleKey))]);
+            this.suggestions.set(this.getRoleSuggestions(roleKey));
+          }
+        });
+      }
+    });
+
     effect(() => {
       this.messages();
       this.isSending();
       this.isOpen();
       this.scrollToBottom();
     });
+  }
+
+  private getRoleGreeting(roleKey: 'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'): string {
+    if (roleKey === 'WAREHOUSE') {
+      return 'Xin chào **Nhân viên kho**! Mình là **Trợ lý Kho FruitStore**.\nMình có thể hỗ trợ bạn:\n- Tra cứu các lô hàng sắp hết hạn theo FEFO\n- Cảnh báo mặt hàng tồn kho thấp cần nhập thêm\n- Kiểm tra nhanh tồn kho khả dụng theo tên hoặc SKU';
+    }
+    if (roleKey === 'MANAGER') {
+      return 'Xin chào **Quản lý**! Mình là **Trợ lý Quản trị FruitStore**.\nMình có thể giúp bạn tổng hợp nhanh:\n- Danh sách lô hàng cận hạn và mặt hàng sắp hết tồn kho\n- Tra cứu giá bán, danh mục và trạng thái mở bán sản phẩm\n- Kiểm tra tồn kho thực tế toàn cửa hàng';
+    }
+    if (roleKey === 'STAFF') {
+      return 'Xin chào **Nhân viên bán hàng**! Mình là **Trợ lý Quầy POS FruitStore**.\nMình giúp bạn tra nhanh:\n- Mã SKU, đơn giá bán và đơn vị tính\n- Kiểm tra tồn kho khả dụng ngay tại quầy\n- Tư vấn bảo quản và nhận diện trái cây qua ảnh';
+    }
+    return 'Xin chào! Mình là **Trợ lý FruitStore**.\nMình có thể giúp bạn:\n- Tìm trái cây theo danh mục, xuất xứ và xem giá bán\n- Kiểm tra còn hàng hay hết hàng tại cửa hàng\n- Gợi ý cách bảo quản hoặc nhận diện trái cây từ ảnh bạn tải lên';
+  }
+
+  private getRoleSuggestions(roleKey: 'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'): string[] {
+    if (roleKey === 'WAREHOUSE') {
+      return [
+        'Có lô trái cây nào sắp hết hạn trong 3 ngày tới?',
+        'Mặt hàng nào đang tồn kho thấp cần nhập thêm?',
+        'Kiểm tra tồn kho Xoài cát Hòa Lộc'
+      ];
+    }
+    if (roleKey === 'MANAGER') {
+      return [
+        'Tổng hợp các lô hàng sắp hết hạn?',
+        'Mặt hàng nào sắp hết tồn kho?',
+        'Liệt kê các danh mục và sản phẩm đang mở bán'
+      ];
+    }
+    if (roleKey === 'STAFF') {
+      return [
+        'Xoài cát Hòa Lộc giá và mã SKU là gì?',
+        'Kiểm tra tồn kho Dâu tây tại cửa hàng',
+        'Cửa hàng đang có những danh mục trái cây nào?'
+      ];
+    }
+    return [
+      'Xoài cát Hòa Lộc giá bao nhiêu và còn hàng không?',
+      'Cửa hàng đang có những danh mục trái cây nào?',
+      'Cách bảo quản dâu tây tươi lâu?'
+    ];
   }
 
   ngOnDestroy(): void {
@@ -252,12 +322,8 @@ export class ChatWidgetComponent implements OnDestroy {
   toggleOpen(): void {
     this.isOpen.update(v => !v);
     if (this.isOpen()) {
-      if (this.isInternalStaff() && this.messages().length === 1) {
-        this.suggestions.set([
-          'Có lô trái cây nào sắp hết hạn không?',
-          'Kiểm tra tồn kho Xoài cát Hòa Lộc',
-          'Liệt kê các sản phẩm đang mở bán'
-        ]);
+      if (!this.sessionId() && this.messages().length <= 1) {
+        this.suggestions.set(this.getRoleSuggestions(this.activeRoleKey()));
       }
       setTimeout(() => this.chatInputEl?.nativeElement.focus(), 60);
     }
@@ -335,12 +401,11 @@ export class ChatWidgetComponent implements OnDestroy {
     this.guestToken.set(null);
     this.showHistory.set(false);
     this.clearPendingImage();
+    const roleKey = this.activeRoleKey();
     this.messages.set([
-      this.createMessage(
-        'assistant',
-        'Đã tạo cuộc trò chuyện mới. Bạn muốn tra cứu thông tin gì tại FruitStore?'
-      )
+      this.createMessage('assistant', this.getRoleGreeting(roleKey))
     ]);
+    this.suggestions.set(this.getRoleSuggestions(roleKey));
   }
 
   triggerImagePicker(): void {
@@ -354,11 +419,19 @@ export class ChatWidgetComponent implements OnDestroy {
     if (!file) {
       return;
     }
-    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowed.includes(file.type)) {
+    const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const allowedExt = /\.(jpe?g|png|webp)$/i;
+    if (!allowed.has(file.type) && !allowedExt.test(file.name)) {
       this.toast.error('Chỉ hỗ trợ ảnh JPG, PNG hoặc WEBP.');
       return;
     }
+    const resolvedMime = allowed.has(file.type)
+      ? file.type
+      : /\.png$/i.test(file.name)
+        ? 'image/png'
+        : /\.webp$/i.test(file.name)
+          ? 'image/webp'
+          : 'image/jpeg';
     if (file.size > 4 * 1024 * 1024) {
       this.toast.error('Ảnh vượt quá giới hạn 4 MB.');
       return;
@@ -366,7 +439,7 @@ export class ChatWidgetComponent implements OnDestroy {
     const reader = new FileReader();
     reader.onload = () => {
       this.pendingImageBase64.set(String(reader.result || ''));
-      this.pendingImageMime.set(file.type);
+      this.pendingImageMime.set(resolvedMime);
       this.pendingImageName.set(file.name);
       if (!this.inputText.trim()) {
         this.inputText = 'Đây là trái cây gì, cách bảo quản và cửa hàng có bán không?';

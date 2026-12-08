@@ -21,6 +21,7 @@ from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
     ChatSessionResponse,
+    ChatUsageStatsResponse,
 )
 from app.services import chatbot_service
 
@@ -129,3 +130,15 @@ async def delete_my_session(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     await chatbot_service.delete_session(db=db, actor=actor, session_id=session_id)
+
+
+@router.get(
+    "/usage",
+    response_model=ChatUsageStatsResponse,
+    summary="Thống kê mức sử dụng token AI của người dùng hiện tại",
+)
+async def get_my_usage(
+    actor: ChatActor = Depends(get_authenticated_actor),
+    db: AsyncSession = Depends(get_db),
+) -> ChatUsageStatsResponse:
+    return await chatbot_service.get_usage_stats(db=db, actor=actor)

@@ -458,15 +458,15 @@ def _get_storage_dir() -> Path:
     return storage_path
 
 
-def _is_valid_image_magic(data: bytes, ext: str) -> bool:
-    """Kiểm tra magic bytes đầu file để chống giả mạo đuôi ảnh."""
-    if ext in {".jpg", ".jpeg"}:
-        return data.startswith(b"\xff\xd8\xff")
-    if ext == ".png":
-        return data.startswith(b"\x89PNG\r\n\x1a\n")
-    if ext == ".webp":
-        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-    return False
+def _detect_image_extension(data: bytes) -> Optional[str]:
+    """Nhận diện định dạng ảnh thực tế qua magic bytes để chống giả mạo đuôi ảnh."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
 
 
 def _remove_local_media_file(image_url: str) -> None:
@@ -507,8 +507,12 @@ async def upload_product_image(
             message="Chỉ chấp nhận ảnh định dạng .webp, .jpg, .jpeg hoặc .png.",
         )
 
-    content_type = (file.content_type or "").lower()
-    if content_type and content_type not in ALLOWED_IMAGE_MIME_TYPES:
+    content_type = (file.content_type or "").lower().strip()
+    if (
+        content_type
+        and content_type != "application/octet-stream"
+        and content_type not in ALLOWED_IMAGE_MIME_TYPES
+    ):
         raise AppError(
             status_code=422,
             code="INVALID_IMAGE_MIME",
@@ -528,7 +532,8 @@ async def upload_product_image(
             code="IMAGE_TOO_LARGE",
             message="Kích thước hình ảnh vượt quá giới hạn 5 MB.",
         )
-    if not _is_valid_image_magic(content, ext):
+    detected_ext = _detect_image_extension(content)
+    if detected_ext is None:
         raise AppError(
             status_code=422,
             code="INVALID_IMAGE_CONTENT",
@@ -539,7 +544,8 @@ async def upload_product_image(
     for img in existing_images:
         _remove_local_media_file(img.image_url)
 
-    filename = f"{uuid4().hex}{ext}"
+    saved_ext = ext if (ext == detected_ext or (ext == ".jpeg" and detected_ext == ".jpg")) else detected_ext
+    filename = f"{uuid4().hex}{saved_ext}"
     file_path = _get_storage_dir() / filename
     file_path.write_bytes(content)
 

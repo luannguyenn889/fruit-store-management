@@ -380,3 +380,142 @@ async def test_model_cooldown_skips_429_model(
     chatbot_service.clear_model_cooldowns()
 
 
+@pytest.mark.asyncio
+async def test_real_streaming_multi_turn_tools_and_usage_endpoint(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
+    chatbot_service.clear_model_cooldowns()
+
+    async def fake_execute(self: ToolExecutor, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        if name == "list_categories":
+            return {"categories": [{"id": "cat-1", "name": "Xoài"}]}
+        if name == "search_products":
+            self._upsert_product_card(
+                {
+                    "id": "2b17e54e-9e0d-42b9-814a-2153f452b9b9",
+                    "sku": "XOAI-HL-01",
+                    "name": "Xoài cát Hòa Lộc",
+                    "unit": "kg",
+                    "price": "70000.00",
+                }
+            )
+            return {"total": 1, "products": [{"name": "Xoài cát Hòa Lộc"}]}
+        return {"ok": True}
+
+    monkeypatch.setattr(ToolExecutor, "execute", fake_execute)
+
+    turn = {"idx": 0}
+
+    class FakeStreamModels:
+        async def generate_content_stream(self, model: str, contents: List[Any], config: Any):
+            turn["idx"] += 1
+            current_turn = turn["idx"]
+
+            async def _gen():
+                if current_turn == 1:
+                    yield SimpleNamespace(
+                        function_calls=[SimpleNamespace(name="list_categories", args={})],
+                        candidates=[SimpleNamespace(content=None)],
+                        text=None,
+                        usage_metadata=None,
+                    )
+                elif current_turn == 2:
+                    yield SimpleNamespace(
+                        function_calls=[SimpleNamespace(name="search_products", args={"query": "Xoài"})],
+                        candidates=[SimpleNamespace(content=None)],
+                        text=None,
+                        usage_metadata=None,
+                    )
+                else:
+                    yield SimpleNamespace(
+                        function_calls=[],
+                        candidates=[],
+                        text="Cửa hàng có ",
+                        usage_metadata=None,
+                    )
+                    yield SimpleNamespace(
+                        function_calls=[],
+                        candidates=[],
+                        text="Xoài cát Hòa Lộc giá 70.000đ.",
+                        usage_metadata=SimpleNamespace(
+                            prompt_token_count=100,
+                            candidates_token_count=20,
+                            total_token_count=120,
+                        ),
+                    )
+
+            return _gen()
+
+    monkeypatch.setattr(
+        chatbot_service,
+        "_default_client_factory",
+        lambda _key: SimpleNamespace(aio=SimpleNamespace(models=FakeStreamModels())),
+    )
+
+    # Kiểm tra ảnh JPEG thật gửi với mime application/octet-stream vẫn được nhận diện đúng
+    jpeg_b64 = base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIF").decode("ascii")
+    resp = await client.post(
+        "/api/v1/chatbot/chat/stream",
+        headers=CUSTOMER_HEADERS,
+        json={
+            "message": "Tìm xoài giúp tôi",
+            "image_base64": jpeg_b64,
+            "image_mime_type": "application/octet-stream",
+        },
+    )
+    assert resp.status_code == 200
+    assert "list_categories" in resp.text
+    assert "search_products" in resp.text
+    assert "Cửa hàng có " in resp.text
+    assert "Kiểm tra tồn kho Xoài cát Hòa Lộc" in resp.text
+
+    # Kiểm tra endpoint /usage thống kê token
+    usage_resp = await client.get("/api/v1/chatbot/usage", headers=CUSTOMER_HEADERS)
+    assert usage_resp.status_code == 200
+    usage_body = usage_resp.json()
+    assert usage_body["session_count"] == 1
+    assert usage_body["total_tokens"] == 120
+
+
+@pytest.mark.asyncio
+async def test_vision_rejects_invalid_magic_bytes_and_rbac_low_stock(
+    client: AsyncClient,
+) -> None:
+    import base64
+
+    bad_b64 = base64.b64encode(b"not-a-real-image").decode("ascii")
+    resp = await client.post(
+        "/api/v1/chatbot/chat",
+        headers=GUEST_HEADERS,
+        json={
+            "message": "Nhận diện giúp tôi",
+            "image_base64": bad_b64,
+            "image_mime_type": "image/webp",
+        },
+    )
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "INVALID_IMAGE_CONTENT"
+
+    executor = ToolExecutor(user_role="CUSTOMER", user_id=CUSTOMER_ID, request_id="req-2")
+    res = await executor.execute("get_low_stock_products", {"threshold": 5})
+    assert res["error"] == "FORBIDDEN"
+
+
+def test_role_based_system_instruction_and_suggestions() -> None:
+    wh_prompt = chatbot_service._build_system_instruction("WAREHOUSE")
+    staff_prompt = chatbot_service._build_system_instruction("STAFF")
+    cust_prompt = chatbot_service._build_system_instruction("CUSTOMER")
+
+    assert "NHÂN VIÊN KHO" in wh_prompt
+    assert "NHÂN VIÊN BÁN HÀNG POS" in staff_prompt
+    assert "KHÁCH HÀNG" in cust_prompt
+    assert "TỪ CHỐI NGOÀI PHẠM VI" in cust_prompt
+
+    assert any("hết hạn" in s for s in chatbot_service._default_suggestions("WAREHOUSE"))
+    assert any("SKU" in s for s in chatbot_service._default_suggestions("STAFF"))
+    assert any("danh mục" in s for s in chatbot_service._default_suggestions("MANAGER"))
+
+
