@@ -7,15 +7,18 @@
  *             đang chờ hoàn thiện ở giai đoạn tiếp theo (không tạo số liệu hoặc chức năng giả).
  */
 
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   CatalogService,
   Category,
   Product,
   StorageCondition
 } from '../../core/services/catalog.service';
+import { ChatContextService } from '../../core/services/chat-context.service';
 import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/storefront-layout.component';
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
@@ -50,11 +53,24 @@ export class ShopComponent implements OnInit {
   selectedProduct = signal<Product | null>(null);
   failedImageIds = signal<Set<string>>(new Set());
 
-  constructor(private catalogService: CatalogService) {}
+  private catalogService = inject(CatalogService);
+  private route = inject(ActivatedRoute);
+  private destroyRef = inject(DestroyRef);
+  private chatContext = inject(ChatContextService);
 
   ngOnInit(): void {
+    this.destroyRef.onDestroy(() => this.chatContext.clearActiveProduct());
     this.loadCategories();
-    this.loadProducts(1);
+    this.route.queryParams
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(params => {
+        const q = typeof params['q'] === 'string' ? params['q'].trim() : '';
+        if (q) {
+          this.searchQuery = q;
+          this.selectedCategoryId.set('');
+        }
+        this.loadProducts(1);
+      });
   }
 
   loadCategories(): void {
@@ -114,10 +130,12 @@ export class ShopComponent implements OnInit {
 
   openProductDetail(product: Product): void {
     this.selectedProduct.set(product);
+    this.chatContext.setActiveProduct(product.id, product.name);
   }
 
   closeProductDetail(): void {
     this.selectedProduct.set(null);
+    this.chatContext.clearActiveProduct();
   }
 
   getProductImageUrl(product: Product): string | null {

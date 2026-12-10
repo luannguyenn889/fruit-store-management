@@ -6,7 +6,7 @@ Nhiệm vụ: Định nghĩa schema Pydantic v2 cho yêu cầu/phản hồi trò
 """
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,7 +19,7 @@ class ChatRequest(BaseModel):
     guest_token: Optional[str] = Field(default=None, max_length=64, description="Token xác thực phiên khách vãng lai")
     current_route: Optional[str] = Field(default=None, max_length=200, description="Đường dẫn trang đang xem")
     product_id: Optional[UUID] = Field(default=None, description="ID sản phẩm đang xem (nếu có)")
-    image_base64: Optional[str] = Field(default=None, description="Ảnh trái cây mã hóa base64")
+    image_base64: Optional[str] = Field(default=None, max_length=6_000_000, description="Ảnh trái cây mã hóa base64")
     image_mime_type: Optional[str] = Field(default=None, max_length=64, description="MIME ảnh (image/jpeg, image/png, image/webp)")
 
 
@@ -42,6 +42,8 @@ class ChatMessageResponse(BaseModel):
     role: str
     content: str
     tools_used: List[str] = Field(default_factory=list)
+    recommended_products: List[RecommendedProduct] = Field(default_factory=list)
+    feedback: Optional[str] = None
     token_usage: Optional[Dict[str, Any]] = None
     created_at: datetime
 
@@ -52,11 +54,26 @@ class ChatResponse(BaseModel):
     """Phản hồi sau một lượt hỏi đáp với Trợ lý AI."""
 
     session_id: UUID
+    message_id: Optional[UUID] = None
     guest_token: Optional[str] = None
     reply: str
     tools_used: List[str] = Field(default_factory=list)
     recommended_products: List[RecommendedProduct] = Field(default_factory=list)
     suggestions: List[str] = Field(default_factory=list)
+
+
+class MessageFeedbackRequest(BaseModel):
+    """Payload đánh giá phản hồi AI (Hữu ích / Chưa hữu ích)."""
+
+    feedback: Literal["up", "down", "none"]
+    guest_token: Optional[str] = Field(default=None, max_length=64)
+
+
+class MessageFeedbackResponse(BaseModel):
+    """Kết quả cập nhật đánh giá phản hồi AI."""
+
+    message_id: UUID
+    feedback: Optional[str] = None
 
 
 class ChatSessionResponse(BaseModel):

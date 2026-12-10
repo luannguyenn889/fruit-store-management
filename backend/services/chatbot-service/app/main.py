@@ -4,6 +4,7 @@ Nhiệm vụ: Điểm khởi chạy FastAPI cho Chatbot Service (:8007), gắn m
           router `/api/v1/chatbot/*` và endpoint `GET /health` kiểm tra PostgreSQL.
 """
 
+from contextlib import asynccontextmanager
 import logging
 from typing import Dict
 from uuid import uuid4
@@ -17,13 +18,22 @@ from app.api.v1.chatbot import router as chatbot_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.db.session import get_db
+from app.services.tool_executor import close_shared_http_client
 
 logger = logging.getLogger("chatbot-service")
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await close_shared_http_client()
+
+
 app = FastAPI(
     title=settings.SERVICE_NAME,
-    version="1.0.0",
+    version="1.1.0",
     description="Dịch vụ Trợ lý AI (Gemini Function Calling) cho FruitStore SOA.",
+    lifespan=lifespan,
 )
 
 register_exception_handlers(app)

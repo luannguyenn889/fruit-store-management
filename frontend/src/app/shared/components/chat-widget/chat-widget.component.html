@@ -4,8 +4,28 @@
       <section
         class="chat-panel"
         [class.expanded]="isExpanded()"
+        [class.dragging]="isDraggingFile()"
+        role="dialog"
+        aria-modal="false"
         aria-label="Trợ lý AI FruitStore"
+        (keydown.escape)="closeFromKeyboard()"
+        (dragover)="onDragOver($event)"
+        (dragleave)="onDragLeave($event)"
+        (drop)="onFileDrop($event)"
       >
+        @if (isDraggingFile()) {
+          <div class="drag-overlay" aria-hidden="true">
+            <div class="drag-overlay-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="28" height="28">
+                <rect x="3" y="3" width="18" height="18" rx="3" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+              <span>Thả ảnh trái cây vào đây để nhận diện</span>
+            </div>
+          </div>
+        }
+
         <header class="chat-header">
           <div class="chat-brand">
             <span class="brand-emblem" aria-hidden="true">
@@ -14,12 +34,18 @@
                 <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
               </svg>
             </span>
-            <div>
+            <div class="chat-brand-text">
               <div class="chat-title-row">
                 <span class="chat-title">Trợ lý FruitStore</span>
-                <span class="status-pill">
+                <span class="role-badge">{{ roleBadgeLabel() }}</span>
+                <span
+                  class="status-pill"
+                  [class.busy]="isSending()"
+                  [class.err]="hasStreamError()"
+                  role="status"
+                >
                   <span class="status-dot" aria-hidden="true"></span>
-                  Sẵn sàng
+                  {{ headerStatusText() }}
                 </span>
               </div>
               <div class="chat-subtitle">Tra cứu sản phẩm, tồn kho &amp; nhận diện ảnh</div>
@@ -34,9 +60,10 @@
                 [class.active-btn]="showHistory()"
                 title="Lịch sử trò chuyện"
                 aria-label="Lịch sử trò chuyện"
+                [attr.aria-pressed]="showHistory()"
                 (click)="toggleHistory()"
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
                   <circle cx="12" cy="12" r="9" />
                   <polyline points="12 7 12 12 15 14" />
                 </svg>
@@ -48,17 +75,18 @@
               class="icon-btn"
               [title]="isExpanded() ? 'Thu gọn khung chat' : 'Mở rộng khung chat'"
               [attr.aria-label]="isExpanded() ? 'Thu gọn khung chat' : 'Mở rộng khung chat'"
+              [attr.aria-pressed]="isExpanded()"
               (click)="toggleExpand()"
             >
               @if (isExpanded()) {
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
                   <polyline points="4 14 10 14 10 20" />
                   <polyline points="20 10 14 10 14 4" />
                   <line x1="14" y1="10" x2="21" y2="3" />
                   <line x1="3" y1="21" x2="10" y2="14" />
                 </svg>
               } @else {
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
                   <polyline points="15 3 21 3 21 9" />
                   <polyline points="9 21 3 21 3 15" />
                   <line x1="21" y1="3" x2="14" y2="10" />
@@ -74,7 +102,7 @@
               aria-label="Cuộc trò chuyện mới"
               (click)="resetConversation()"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
                 <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
                 <path d="M3 3v5h5" />
               </svg>
@@ -87,7 +115,7 @@
               aria-label="Đóng cửa sổ chat"
               (click)="toggleOpen()"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17" aria-hidden="true">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
@@ -96,177 +124,302 @@
         </header>
 
         @if (showHistory()) {
-          <div class="history-drawer">
-            <div class="history-header">
-              <span>Các cuộc trò chuyện gần đây</span>
-              <button type="button" class="history-close" (click)="showHistory.set(false)">
-                Quay lại
+          <app-chat-history-drawer
+            [sessions]="sessions()"
+            [activeSessionId]="sessionId()"
+            [isLoading]="isLoadingHistory()"
+            (closeDrawer)="showHistory.set(false)"
+            (selectSession)="selectSession($event)"
+            (deleteSession)="deleteHistorySession($event)"
+          ></app-chat-history-drawer>
+        } @else {
+          @if (activeProductName(); as prodName) {
+            <div class="active-context-bar">
+              <span class="context-label">
+                Đang xem: <strong>{{ prodName }}</strong>
+              </span>
+              <button
+                type="button"
+                class="context-clear-btn"
+                aria-label="Bỏ ngữ cảnh sản phẩm đang xem"
+                (click)="clearActiveProductContext()"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
               </button>
             </div>
-            @if (isLoadingHistory()) {
-              <p class="history-empty">Đang tải lịch sử...</p>
-            } @else if (sessions().length === 0) {
-              <p class="history-empty">Bạn chưa có cuộc trò chuyện nào được lưu.</p>
-            } @else {
-              <div class="history-list">
-                @for (s of sessions(); track s.id) {
-                  <div
-                    class="history-item"
-                    [class.active]="sessionId() === s.id"
-                    (click)="selectSession(s)"
-                  >
-                    <div class="history-item-title">{{ s.title }}</div>
-                    <button
-                      type="button"
-                      class="history-del-btn"
-                      title="Xóa phiên"
-                      (click)="deleteHistorySession($event, s)"
-                    >
-                      ✕
-                    </button>
+          }
+
+          <div class="messages-wrap">
+            <div
+              class="chat-messages"
+              #messagesContainer
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions"
+              (scroll)="onMessagesScroll()"
+            >
+              @for (msg of messages(); track msg.id) {
+                <div class="msg-row" [class.user]="msg.role === 'user'">
+                  @if (msg.role === 'assistant') {
+                    <div class="bot-avatar" [class.error-avatar]="msg.isError" aria-hidden="true">
+                      @if (msg.isError) {
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+                          <circle cx="12" cy="12" r="9" />
+                          <line x1="12" y1="8" x2="12" y2="12" />
+                          <line x1="12" y1="16" x2="12.01" y2="16" />
+                        </svg>
+                      } @else {
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+                          <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+                        </svg>
+                      }
+                    </div>
+                  }
+
+                  <div class="msg-stack">
+                    <div class="msg-bubble" [class.error-bubble]="msg.isError">
+                      @if (msg.imagePreview) {
+                        <img [src]="msg.imagePreview" alt="Ảnh trái cây đính kèm" class="msg-attached-img" />
+                      }
+
+                      <div class="msg-content">
+                        @for (block of msg.blocks; track $index) {
+                          @if (block.type === 'heading') {
+                            <div class="msg-heading" [class.h3]="block.level >= 3">
+                              @for (run of block.runs; track $index) {
+                                @if (run.bold) {
+                                  <strong>{{ run.text }}</strong>
+                                } @else if (run.italic) {
+                                  <em>{{ run.text }}</em>
+                                } @else if (run.code) {
+                                  <code class="msg-code">{{ run.text }}</code>
+                                } @else {
+                                  <span>{{ run.text }}</span>
+                                }
+                              }
+                            </div>
+                          } @else if (block.type === 'table') {
+                            <div class="msg-table-wrap">
+                              <table class="msg-table">
+                                <thead>
+                                  <tr>
+                                    @for (cell of block.headers; track $index) {
+                                      <th>
+                                        @for (run of cell; track $index) {
+                                          @if (run.bold) {
+                                            <strong>{{ run.text }}</strong>
+                                          } @else if (run.code) {
+                                            <code class="msg-code">{{ run.text }}</code>
+                                          } @else {
+                                            <span>{{ run.text }}</span>
+                                          }
+                                        }
+                                      </th>
+                                    }
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  @for (row of block.rows; track $index) {
+                                    <tr>
+                                      @for (cell of row; track $index) {
+                                        <td>
+                                          @for (run of cell; track $index) {
+                                            @if (run.bold) {
+                                              <strong>{{ run.text }}</strong>
+                                            } @else if (run.code) {
+                                              <code class="msg-code">{{ run.text }}</code>
+                                            } @else {
+                                              <span>{{ run.text }}</span>
+                                            }
+                                          }
+                                        </td>
+                                      }
+                                    </tr>
+                                  }
+                                </tbody>
+                              </table>
+                            </div>
+                          } @else if (block.type === 'paragraph') {
+                            <p class="msg-p">
+                              @for (run of block.runs; track $index) {
+                                @if (run.bold) {
+                                  <strong>{{ run.text }}</strong>
+                                } @else if (run.italic) {
+                                  <em>{{ run.text }}</em>
+                                } @else if (run.code) {
+                                  <code class="msg-code">{{ run.text }}</code>
+                                } @else {
+                                  <span>{{ run.text }}</span>
+                                }
+                              }
+                            </p>
+                          } @else if (block.type === 'bullet') {
+                            <div class="msg-list-item">
+                              <span class="list-dot" aria-hidden="true"></span>
+                              <span>
+                                @for (run of block.runs; track $index) {
+                                  @if (run.bold) {
+                                    <strong>{{ run.text }}</strong>
+                                  } @else if (run.italic) {
+                                    <em>{{ run.text }}</em>
+                                  } @else if (run.code) {
+                                    <code class="msg-code">{{ run.text }}</code>
+                                  } @else {
+                                    <span>{{ run.text }}</span>
+                                  }
+                                }
+                              </span>
+                            </div>
+                          } @else {
+                            <div class="msg-list-item ordered">
+                              <span class="list-num">{{ block.marker }}</span>
+                              <span>
+                                @for (run of block.runs; track $index) {
+                                  @if (run.bold) {
+                                    <strong>{{ run.text }}</strong>
+                                  } @else if (run.italic) {
+                                    <em>{{ run.text }}</em>
+                                  } @else if (run.code) {
+                                    <code class="msg-code">{{ run.text }}</code>
+                                  } @else {
+                                    <span>{{ run.text }}</span>
+                                  }
+                                }
+                              </span>
+                            </div>
+                          }
+                        }
+
+                        @if (activeStreamingAssistantId() === msg.id) {
+                          <span class="stream-cursor" aria-hidden="true"></span>
+                        }
+                      </div>
+
+                      @if (msg.isError && msg.retryPrompt) {
+                        <div class="error-actions">
+                          <button type="button" class="retry-btn" (click)="retryErrorMessage(msg)">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13" aria-hidden="true">
+                              <polyline points="23 4 23 10 17 10" />
+                              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                            </svg>
+                            Thử lại
+                          </button>
+                        </div>
+                      }
+
+                      @if (msg.toolsUsed && msg.toolsUsed.length > 0) {
+                        <div class="msg-tools">
+                          @for (label of formatToolNames(msg.toolsUsed); track label) {
+                            <span class="tool-badge">{{ label }}</span>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    @if (msg.recommendedProducts && msg.recommendedProducts.length > 0) {
+                      <div class="product-cards-strip">
+                        @for (prod of msg.recommendedProducts; track prod.id) {
+                          <app-chat-product-card
+                            [product]="prod"
+                            [imageUrl]="resolveProductImage(prod.image_url)"
+                            [actionLabel]="productActionLabel()"
+                            (selectProduct)="openProduct($event)"
+                          ></app-chat-product-card>
+                        }
+                      </div>
+                    }
+
+                    <div class="msg-meta">
+                      <span>{{ msg.timestamp }}</span>
+                      @if (msg.role === 'assistant' && !msg.isError && activeStreamingAssistantId() !== msg.id) {
+                        <button
+                          type="button"
+                          class="meta-action-btn"
+                          (click)="copyReply($index)"
+                          [attr.aria-label]="msg.copied ? 'Đã sao chép câu trả lời' : 'Sao chép câu trả lời'"
+                        >
+                          {{ msg.copied ? 'Đã chép' : 'Sao chép' }}
+                        </button>
+
+                        @if (msg.messageId) {
+                          <button
+                            type="button"
+                            class="meta-icon-btn"
+                            [class.selected]="msg.feedback === 'up'"
+                            aria-label="Phản hồi hữu ích"
+                            [attr.aria-pressed]="msg.feedback === 'up'"
+                            title="Hữu ích"
+                            (click)="toggleFeedback(msg, 'up')"
+                          >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13" aria-hidden="true">
+                              <path d="M7 10v12" />
+                              <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2h0a3.13 3.13 0 0 1 3 3.88Z" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            class="meta-icon-btn"
+                            [class.selected-down]="msg.feedback === 'down'"
+                            aria-label="Phản hồi chưa hữu ích"
+                            [attr.aria-pressed]="msg.feedback === 'down'"
+                            title="Chưa hữu ích"
+                            (click)="toggleFeedback(msg, 'down')"
+                          >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13" aria-hidden="true">
+                              <path d="M17 14V2" />
+                              <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22h0a3.13 3.13 0 0 1-3-3.88Z" />
+                            </svg>
+                          </button>
+                        }
+
+                        @if ($index === lastAssistantIndex() && $index > 0 && !isSending()) {
+                          <button
+                            type="button"
+                            class="meta-action-btn"
+                            (click)="regenerateLast()"
+                            aria-label="Tạo lại câu trả lời"
+                          >
+                            Tạo lại
+                          </button>
+                        }
+                      }
+                    </div>
                   </div>
-                }
-              </div>
-            }
-          </div>
-        } @else {
-          <div class="chat-messages" #messagesContainer>
-            @for (msg of messages(); track $index) {
-              <div class="msg-row" [class.user]="msg.role === 'user'">
-                @if (msg.role === 'assistant') {
+                </div>
+              }
+
+              @if (isSending() && !activeStreamingAssistantId()) {
+                <div class="msg-row" role="status" aria-live="polite">
                   <div class="bot-avatar" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
                       <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
                     </svg>
                   </div>
-                }
-
-                <div class="msg-stack">
-                  <div class="msg-bubble">
-                    @if (msg.imagePreview) {
-                      <img [src]="msg.imagePreview" alt="Ảnh trái cây đính kèm" class="msg-attached-img" />
-                    }
-                    <div class="msg-content">
-                      @for (block of msg.blocks; track $index) {
-                        @if (block.type === 'paragraph') {
-                          <p class="msg-p">
-                            @for (run of block.runs; track $index) {
-                              @if (run.bold) {
-                                <strong>{{ run.text }}</strong>
-                              } @else if (run.code) {
-                                <code class="msg-code">{{ run.text }}</code>
-                              } @else {
-                                <span>{{ run.text }}</span>
-                              }
-                            }
-                          </p>
-                        } @else if (block.type === 'bullet') {
-                          <div class="msg-list-item">
-                            <span class="list-dot" aria-hidden="true"></span>
-                            <span>
-                              @for (run of block.runs; track $index) {
-                                @if (run.bold) {
-                                  <strong>{{ run.text }}</strong>
-                                } @else if (run.code) {
-                                  <code class="msg-code">{{ run.text }}</code>
-                                } @else {
-                                  <span>{{ run.text }}</span>
-                                }
-                              }
-                            </span>
-                          </div>
-                        } @else {
-                          <div class="msg-list-item ordered">
-                            <span class="list-num">{{ block.marker }}</span>
-                            <span>
-                              @for (run of block.runs; track $index) {
-                                @if (run.bold) {
-                                  <strong>{{ run.text }}</strong>
-                                } @else if (run.code) {
-                                  <code class="msg-code">{{ run.text }}</code>
-                                } @else {
-                                  <span>{{ run.text }}</span>
-                                }
-                              }
-                            </span>
-                          </div>
-                        }
-                      }
-                    </div>
-
-                    @if (msg.toolsUsed && msg.toolsUsed.length > 0) {
-                      <div class="msg-tools">
-                        @for (label of formatToolNames(msg.toolsUsed); track label) {
-                          <span class="tool-badge">{{ label }}</span>
-                        }
-                      </div>
-                    }
-                  </div>
-
-                  @if (msg.recommendedProducts && msg.recommendedProducts.length > 0) {
-                    <div class="product-cards-strip">
-                      @for (prod of msg.recommendedProducts; track prod.id) {
-                        <button
-                          type="button"
-                          class="chat-product-card"
-                          (click)="openProductInShop(prod)"
-                        >
-                          @if (resolveProductImage(prod.image_url); as imgSrc) {
-                            <img [src]="imgSrc" [alt]="prod.name" class="chat-prod-thumb" />
-                          } @else {
-                            <div class="chat-prod-thumb placeholder">
-                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="18" height="18">
-                                <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
-                              </svg>
-                            </div>
-                          }
-                          <div class="chat-prod-info">
-                            <div class="chat-prod-name">{{ prod.name }}</div>
-                            <div class="chat-prod-meta">
-                              @if (prod.price) {
-                                <span class="chat-prod-price">{{ formatPrice(prod.price) }}</span>
-                              }
-                              @if (prod.available_quantity !== null && prod.available_quantity !== undefined) {
-                                <span class="chat-prod-stock">Còn {{ prod.available_quantity }} {{ prod.unit || 'kg' }}</span>
-                              }
-                            </div>
-                          </div>
-                        </button>
-                      }
-                    </div>
-                  }
-
-                  <div class="msg-meta">
-                    <span>{{ msg.timestamp }}</span>
-                    @if (msg.role === 'assistant') {
-                      <button
-                        type="button"
-                        class="copy-btn"
-                        (click)="copyReply($index)"
-                        aria-label="Sao chép câu trả lời"
-                      >
-                        {{ msg.copied ? 'Đã chép' : 'Sao chép' }}
-                      </button>
-                    }
+                  <div class="msg-bubble typing-bubble">
+                    <span class="typing-dots" aria-hidden="true">
+                      <span></span><span></span><span></span>
+                    </span>
+                    <span class="typing-label">{{ streamingStatus() }}</span>
                   </div>
                 </div>
-              </div>
-            }
+              }
+            </div>
 
-            @if (isSending()) {
-              <div class="msg-row">
-                <div class="bot-avatar" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-                    <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
-                  </svg>
-                </div>
-                <div class="msg-bubble typing-bubble">
-                  <span class="typing-dots" aria-hidden="true">
-                    <span></span><span></span><span></span>
-                  </span>
-                  <span class="typing-label">{{ streamingStatus() }}</span>
-                </div>
-              </div>
+            @if (hasNewBelow()) {
+              <button
+                type="button"
+                class="scroll-bottom-btn"
+                aria-label="Cuộn xuống tin nhắn mới nhất"
+                (click)="scrollToBottom(true)"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+                Tin mới nhất
+              </button>
             }
           </div>
 
@@ -284,11 +437,21 @@
             <div class="pending-image-bar">
               <img [src]="preview" alt="Xem trước ảnh" class="pending-thumb" />
               <span class="pending-name">{{ pendingImageName() }}</span>
-              <button type="button" class="pending-remove" (click)="clearPendingImage()">✕</button>
+              <button
+                type="button"
+                class="pending-remove"
+                aria-label="Gỡ ảnh đính kèm"
+                (click)="clearPendingImage()"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
             </div>
           }
 
-          <form class="chat-input-bar" (ngSubmit)="send()">
+          <form class="chat-input-bar" (submit)="$event.preventDefault(); send()">
             <input
               #visionFileInput
               type="file"
@@ -299,58 +462,90 @@
             <button
               type="button"
               class="attach-btn"
-              title="Gửi ảnh trái cây để nhận diện"
+              title="Gửi ảnh trái cây để nhận diện (hoặc dán / kéo-thả ảnh)"
               aria-label="Gửi ảnh trái cây"
               [disabled]="isSending()"
               (click)="triggerImagePicker()"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="3" />
                 <circle cx="8.5" cy="8.5" r="1.5" />
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
 
-            <input
-              #chatInputEl
-              type="text"
-              class="chat-input"
-              name="chatInput"
-              [(ngModel)]="inputText"
-              placeholder="Hỏi giá, tồn kho hoặc gửi ảnh trái cây..."
-              [disabled]="isSending()"
-              autocomplete="off"
-            />
-            <button
-              type="submit"
-              class="send-btn"
-              [disabled]="isSending() || (!inputText.trim() && !pendingImageBase64())"
-              aria-label="Gửi tin nhắn"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
-                <line x1="22" y1="2" x2="11" y2="13" />
-                <polygon points="22 2 15 22 11 13 2 9 22 2" />
-              </svg>
-            </button>
+            <label for="chat-composer-input" class="sr-only">
+              Nhập câu hỏi cho Trợ lý FruitStore
+            </label>
+            <div class="composer-field-wrap">
+              <textarea
+                #chatInputEl
+                id="chat-composer-input"
+                rows="1"
+                maxlength="2000"
+                class="chat-input"
+                [value]="inputText()"
+                placeholder="Hỏi giá, tồn kho hoặc dán ảnh trái cây..."
+                [disabled]="isSending()"
+                (input)="onInputChanged($event)"
+                (keydown)="onComposerKeydown($event)"
+                (paste)="onComposerPaste($event)"
+              ></textarea>
+              @if (inputText().length >= 1600) {
+                <span class="char-counter">{{ inputText().length }}/2000</span>
+              }
+            </div>
+
+            @if (isSending()) {
+              <button
+                type="button"
+                class="stop-btn"
+                title="Dừng phản hồi"
+                aria-label="Dừng phản hồi"
+                (click)="stopGeneration()"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2" />
+                </svg>
+              </button>
+            } @else {
+              <button
+                type="submit"
+                class="send-btn"
+                [disabled]="!inputText().trim() && !pendingImageBase64()"
+                aria-label="Gửi tin nhắn"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+              </button>
+            }
           </form>
+
+          <div class="ai-disclaimer">
+            Trợ lý AI tham chiếu dữ liệu FruitStore — giá &amp; tồn xác nhận tại đơn hàng.
+          </div>
         }
       </section>
     }
 
     <button
+      #chatFabBtn
       type="button"
       class="chat-fab"
       [class.open]="isOpen()"
       (click)="toggleOpen()"
+      [attr.aria-expanded]="isOpen()"
       [attr.aria-label]="isOpen() ? 'Đóng Trợ lý FruitStore' : 'Mở Trợ lý FruitStore'"
     >
       @if (isOpen()) {
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="22" height="22">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="22" height="22" aria-hidden="true">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
         </svg>
       } @else {
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22" aria-hidden="true">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
         <span class="fab-label">Hỏi Trợ lý</span>

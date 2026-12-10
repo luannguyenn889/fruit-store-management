@@ -1,169 +1,247 @@
 /**
  * Module: shared/components/chat-widget/chat-widget.component.ts
- * Nhiệm vụ: Widget Trợ lý AI FruitStore nổi ở góc dưới phải màn hình:
- *           - Streaming SSE theo thời gian thực
- *           - Hiển thị thẻ sản phẩm gợi ý có ảnh & tồn kho
- *           - Gửi ảnh trái cây (Multimodal Vision) và ngữ cảnh trang đang mở
- *           - Khôi phục lịch sử hội thoại cho tài khoản đã đăng nhập
+ * Nhiệm vụ: Widget Trợ lý AI FruitStore nổi ở góc dưới phải màn hình (AI-Native UI):
+ *           - Streaming SSE theo thời gian thực kèm nút Dừng & Thử lại khi lỗi
+ *           - Ngữ cảnh trang + product_id đang xem, dán/kéo-thả ảnh (Vision)
+ *           - Render Markdown (bao gồm bảng), thẻ sản phẩm 3 trạng thái tồn kho
+ *           - Lưu phiên khách trong sessionStorage, khôi phục lịch sử & feedback Hữu ích/Chưa hữu ích
+ *           - Chuẩn Accessibility (WCAG 2.2 AA), OnPush & Angular Signals
  */
 
 import {
+  ChangeDetectionStrategy,
   Component,
   ElementRef,
   OnDestroy,
   ViewChild,
   computed,
   effect,
+  inject,
   signal,
   untracked
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { NavigationEnd, Router } from '@angular/router';
-import { Subscription, filter } from 'rxjs';
+import { Subscription, filter, finalize } from 'rxjs';
 import {
+  ChatFeedbackValue,
   ChatSessionItem,
   ChatbotService,
   RecommendedProduct
 } from '../../../core/services/chatbot.service';
+import { ChatContextService } from '../../../core/services/chat-context.service';
 import { AuthService } from '../../../core/services/auth.service';
 import { ToastService } from '../../../core/services/toast.service';
-
-export interface InlineRun {
-  text: string;
-  bold?: boolean;
-  code?: boolean;
-}
-
-export interface MessageBlock {
-  type: 'paragraph' | 'bullet' | 'ordered';
-  marker?: string;
-  runs: InlineRun[];
-}
+import { MessageBlock, parseMessageBlocks } from './chat-markdown.util';
+import { ChatProductCardComponent } from './chat-product-card.component';
+import { ChatHistoryDrawerComponent } from './chat-history-drawer.component';
 
 interface UiChatMessage {
+  id: string;
   role: 'user' | 'assistant';
   content: string;
   blocks: MessageBlock[];
+  messageId?: string | null;
   toolsUsed?: string[];
   recommendedProducts?: RecommendedProduct[];
   imagePreview?: string | null;
   timestamp: string;
   copied?: boolean;
+  feedback?: 'up' | 'down' | null;
+  isError?: boolean;
+  retryPrompt?: string;
+  retryImageBase64?: string | null;
+  retryImageMime?: string | null;
+}
+
+interface StoredGuestSession {
+  sessionId: string;
+  guestToken: string;
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    messageId?: string | null;
+    toolsUsed?: string[];
+    recommendedProducts?: RecommendedProduct[];
+    timestamp: string;
+    feedback?: 'up' | 'down' | null;
+  }>;
 }
 
 const HIDDEN_ROUTES = ['/login', '/register', '/forgot-password', '/reset-password'];
+const GUEST_STORAGE_KEY = 'fruitstore_guest_chat_session';
 
 const TOOL_LABELS: Record<string, string> = {
   list_categories: 'Danh mục trái cây',
   search_products: 'Tra cứu sản phẩm',
   get_product_detail: 'Chi tiết sản phẩm',
+  get_price_history: 'Lịch sử giá bán',
   check_stock: 'Kiểm tra tồn kho',
-  get_expiring_lots: 'Kiểm tra lô cận hạn',
-  get_low_stock_products: 'Cảnh báo tồn kho thấp'
+  get_expiring_lots: 'Lô cận hạn',
+  get_low_stock_products: 'Cảnh báo tồn thấp',
+  list_lots: 'Danh sách lô hàng',
+  get_stock_movements: 'Biến động kho'
 };
+
+let nextClientMsgSeq = 0;
+function createLocalMsgId(): string {
+  nextClientMsgSeq += 1;
+  return `msg-${Date.now()}-${nextClientMsgSeq}`;
+}
 
 @Component({
   selector: 'app-chat-widget',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [
+    CommonModule,
+    ChatProductCardComponent,
+    ChatHistoryDrawerComponent
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './chat-widget.component.html',
   styleUrls: ['./chat-widget.component.css']
 })
 export class ChatWidgetComponent implements OnDestroy {
   @ViewChild('messagesContainer') messagesContainer?: ElementRef<HTMLDivElement>;
-  @ViewChild('chatInputEl') chatInputEl?: ElementRef<HTMLInputElement>;
+  @ViewChild('chatInputEl') chatInputEl?: ElementRef<HTMLTextAreaElement>;
   @ViewChild('visionFileInput') visionFileInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('chatFabBtn') chatFabBtn?: ElementRef<HTMLButtonElement>;
 
-  isOpen = signal(false);
-  isExpanded = signal(false);
-  isHidden = signal(false);
-  isSending = signal(false);
-  streamingStatus = signal('Đang phân tích câu hỏi...');
-  showHistory = signal(false);
-  isLoadingHistory = signal(false);
+  private readonly chatbotService = inject(ChatbotService);
+  private readonly chatContext = inject(ChatContextService);
+  private readonly authService = inject(AuthService);
+  private readonly toast = inject(ToastService);
+  private readonly router = inject(Router);
 
-  sessionId = signal<string | null>(null);
-  guestToken = signal<string | null>(null);
-  sessions = signal<ChatSessionItem[]>([]);
-  currentRoute = signal<string>('/');
-  inputText = '';
+  readonly isOpen = signal(false);
+  readonly isExpanded = signal(false);
+  readonly isHidden = signal(false);
+  readonly isSending = signal(false);
+  readonly streamingStatus = signal('Đang phân tích câu hỏi...');
+  readonly hasStreamError = signal(false);
+  readonly showHistory = signal(false);
+  readonly isLoadingHistory = signal(false);
+  readonly isDraggingFile = signal(false);
+  readonly isNearBottom = signal(true);
+  readonly hasNewBelow = signal(false);
 
-  pendingImageBase64 = signal<string | null>(null);
-  pendingImageMime = signal<string | null>(null);
-  pendingImageName = signal<string>('');
+  readonly sessionId = signal<string | null>(null);
+  readonly guestToken = signal<string | null>(null);
+  readonly sessions = signal<ChatSessionItem[]>([]);
+  readonly currentRoute = signal<string>('/');
+  readonly inputText = signal<string>('');
 
-  messages = signal<UiChatMessage[]>([
-    this.createMessage(
-      'assistant',
-      'Xin chào! Mình là **Trợ lý FruitStore**.\nMình có thể giúp bạn:\n- Tìm trái cây theo loại, xuất xứ và xem giá bán\n- Kiểm tra tồn kho thực tế tại cửa hàng\n- Gợi ý cách bảo quản hoặc nhận diện trái cây từ ảnh bạn tải lên'
-    )
-  ]);
+  readonly pendingImageBase64 = signal<string | null>(null);
+  readonly pendingImageMime = signal<string | null>(null);
+  readonly pendingImageName = signal<string>('');
 
-  suggestions = signal<string[]>([
-    'Xoài cát Hòa Lộc giá bao nhiêu và còn hàng không?',
-    'Cửa hàng đang có những loại trái cây nào?',
-    'Cách bảo quản dâu tây tươi lâu?'
-  ]);
+  readonly activeProductId = this.chatContext.activeProductId;
+  readonly activeProductName = this.chatContext.activeProductName;
 
-  isLoggedIn = computed(() => this.authService.isLoggedIn());
-  isInternalStaff = computed(() =>
-    this.authService.hasRole('ADMIN', 'MANAGER', 'WAREHOUSE')
-  );
-  activeRoleKey = computed<'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'>(() => {
+  readonly messages = signal<UiChatMessage[]>([]);
+  readonly suggestions = signal<string[]>([]);
+
+  readonly isLoggedIn = computed(() => this.authService.isLoggedIn());
+  readonly activeRoleKey = computed<'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'>(() => {
     if (this.authService.hasRole('WAREHOUSE')) return 'WAREHOUSE';
     if (this.authService.hasRole('ADMIN', 'MANAGER')) return 'MANAGER';
     if (this.authService.hasRole('STAFF')) return 'STAFF';
     return 'CUSTOMER';
   });
 
+  readonly roleBadgeLabel = computed(() => {
+    const role = this.activeRoleKey();
+    if (role === 'WAREHOUSE') return 'AI · Kho';
+    if (role === 'MANAGER') return 'AI · Quản lý';
+    if (role === 'STAFF') return 'AI · POS';
+    return 'Trợ lý AI';
+  });
+
+  readonly headerStatusText = computed(() => {
+    if (this.isSending()) return 'Đang xử lý';
+    if (this.hasStreamError()) return 'Gián đoạn';
+    return 'Sẵn sàng';
+  });
+
+  readonly productActionLabel = computed(() => {
+    const role = this.activeRoleKey();
+    if (role === 'WAREHOUSE') return 'Xem trong kho';
+    if (role === 'MANAGER') return 'Xem trong danh mục';
+    return 'Xem tại cửa hàng';
+  });
+
+  readonly lastAssistantIndex = computed(() => {
+    const list = this.messages();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].role === 'assistant' && !list[i].isError) {
+        return i;
+      }
+    }
+    return -1;
+  });
+
+  readonly activeStreamingAssistantId = signal<string | null>(null);
+
   private routerSub: Subscription;
   private activeStreamSub?: Subscription;
+  private lastUserId: string | null = null;
   private lastRoleKey: 'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER';
+  private pendingRafId: number | null = null;
+  private pendingStreamTargetId: string | null = null;
+  private pendingStreamText = '';
+  private streamDoneReceived = false;
+  private streamStoppedByUser = false;
 
-  constructor(
-    private chatbotService: ChatbotService,
-    private authService: AuthService,
-    private toast: ToastService,
-    private router: Router
-  ) {
+  constructor() {
     this.updateVisibility(this.router.url);
     this.routerSub = this.router.events
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
       .subscribe(e => this.updateVisibility(e.urlAfterRedirects));
 
-    const initialRole = this.activeRoleKey();
-    this.lastRoleKey = initialRole;
-    this.messages.set([this.createMessage('assistant', this.getRoleGreeting(initialRole))]);
-    this.suggestions.set(this.getRoleSuggestions(initialRole));
+    this.lastUserId = this.authService.currentUser()?.id ?? null;
+    this.lastRoleKey = this.activeRoleKey();
 
+    if (!this.tryRestoreGuestSession()) {
+      this.messages.set([this.createMessage('assistant', this.getRoleGreeting(this.lastRoleKey))]);
+      this.suggestions.set(this.getRoleSuggestions(this.lastRoleKey));
+    }
+
+    // Tự động reset hội thoại khi đăng nhập/đăng xuất hoặc chuyển tài khoản (bảo mật POS/Kho dùng chung)
     effect(() => {
+      const uid = this.authService.currentUser()?.id ?? null;
       const roleKey = this.activeRoleKey();
-      if (roleKey !== this.lastRoleKey) {
+      if (uid !== this.lastUserId || roleKey !== this.lastRoleKey) {
+        const userChanged = uid !== this.lastUserId;
+        this.lastUserId = uid;
         this.lastRoleKey = roleKey;
         untracked(() => {
-          if (!this.sessionId() && this.messages().length <= 1) {
+          if (userChanged) {
+            this.clearGuestSessionStorage();
+            this.resetConversation(false);
+          } else if (!this.sessionId() && this.messages().length <= 1) {
             this.messages.set([this.createMessage('assistant', this.getRoleGreeting(roleKey))]);
             this.suggestions.set(this.getRoleSuggestions(roleKey));
           }
         });
       }
     });
+  }
 
-    effect(() => {
-      this.messages();
-      this.isSending();
-      this.isOpen();
-      this.scrollToBottom();
-    });
+  ngOnDestroy(): void {
+    this.routerSub.unsubscribe();
+    this.activeStreamSub?.unsubscribe();
+    if (this.pendingRafId !== null) {
+      cancelAnimationFrame(this.pendingRafId);
+    }
   }
 
   private getRoleGreeting(roleKey: 'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'): string {
     if (roleKey === 'WAREHOUSE') {
-      return 'Xin chào **Nhân viên kho**! Mình là **Trợ lý Kho FruitStore**.\nMình có thể hỗ trợ bạn:\n- Tra cứu các lô hàng sắp hết hạn theo FEFO\n- Cảnh báo mặt hàng tồn kho thấp cần nhập thêm\n- Kiểm tra nhanh tồn kho khả dụng theo tên hoặc SKU';
+      return 'Xin chào **Nhân viên kho**! Mình là **Trợ lý Kho FruitStore**.\nMình có thể hỗ trợ bạn:\n- Tra cứu các lô hàng sắp hết hạn theo FEFO\n- Cảnh báo mặt hàng tồn kho thấp cần nhập thêm\n- Xem chi tiết lô hàng và nhật ký biến động kho';
     }
     if (roleKey === 'MANAGER') {
-      return 'Xin chào **Quản lý**! Mình là **Trợ lý Quản trị FruitStore**.\nMình có thể giúp bạn tổng hợp nhanh:\n- Danh sách lô hàng cận hạn và mặt hàng sắp hết tồn kho\n- Tra cứu giá bán, danh mục và trạng thái mở bán sản phẩm\n- Kiểm tra tồn kho thực tế toàn cửa hàng';
+      return 'Xin chào **Quản lý**! Mình là **Trợ lý Quản trị FruitStore**.\nMình có thể giúp bạn tổng hợp nhanh:\n- Danh sách lô hàng cận hạn và mặt hàng sắp hết tồn kho\n- Tra cứu giá bán, lịch sử giá và danh mục sản phẩm\n- Kiểm tra tồn kho thực tế và nhật ký biến động kho';
     }
     if (roleKey === 'STAFF') {
       return 'Xin chào **Nhân viên bán hàng**! Mình là **Trợ lý Quầy POS FruitStore**.\nMình giúp bạn tra nhanh:\n- Mã SKU, đơn giá bán và đơn vị tính\n- Kiểm tra tồn kho khả dụng ngay tại quầy\n- Tư vấn bảo quản và nhận diện trái cây qua ảnh';
@@ -176,7 +254,7 @@ export class ChatWidgetComponent implements OnDestroy {
       return [
         'Có lô trái cây nào sắp hết hạn trong 3 ngày tới?',
         'Mặt hàng nào đang tồn kho thấp cần nhập thêm?',
-        'Kiểm tra tồn kho Xoài cát Hòa Lộc'
+        'Xem nhật ký biến động kho gần đây'
       ];
     }
     if (roleKey === 'MANAGER') {
@@ -200,11 +278,6 @@ export class ChatWidgetComponent implements OnDestroy {
     ];
   }
 
-  ngOnDestroy(): void {
-    this.routerSub.unsubscribe();
-    this.activeStreamSub?.unsubscribe();
-  }
-
   private updateVisibility(url: string): void {
     const path = url.split('?')[0];
     this.currentRoute.set(url);
@@ -219,76 +292,112 @@ export class ChatWidgetComponent implements OnDestroy {
   private createMessage(
     role: 'user' | 'assistant',
     content: string,
-    toolsUsed?: string[],
-    recommendedProducts?: RecommendedProduct[],
-    imagePreview?: string | null,
-    createdAt?: string
+    options?: {
+      id?: string;
+      messageId?: string | null;
+      toolsUsed?: string[];
+      recommendedProducts?: RecommendedProduct[];
+      imagePreview?: string | null;
+      createdAt?: string;
+      feedback?: 'up' | 'down' | null;
+      isError?: boolean;
+      retryPrompt?: string;
+      retryImageBase64?: string | null;
+      retryImageMime?: string | null;
+    }
   ): UiChatMessage {
     return {
+      id: options?.id ?? createLocalMsgId(),
       role,
       content,
-      blocks: this.parseMessageBlocks(content),
-      toolsUsed,
-      recommendedProducts,
-      imagePreview,
-      timestamp: this.nowLabel(createdAt)
+      blocks: parseMessageBlocks(content),
+      messageId: options?.messageId ?? null,
+      toolsUsed: options?.toolsUsed,
+      recommendedProducts: options?.recommendedProducts,
+      imagePreview: options?.imagePreview,
+      timestamp: this.nowLabel(options?.createdAt),
+      feedback: options?.feedback ?? null,
+      isError: options?.isError,
+      retryPrompt: options?.retryPrompt,
+      retryImageBase64: options?.retryImageBase64,
+      retryImageMime: options?.retryImageMime
     };
   }
 
-  private parseMessageBlocks(raw: string): MessageBlock[] {
-    const lines = (raw || '').replace(/\r\n/g, '\n').split('\n');
-    const blocks: MessageBlock[] = [];
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        continue;
-      }
-      const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
-      if (bulletMatch) {
-        blocks.push({ type: 'bullet', runs: this.parseInlineRuns(bulletMatch[1]) });
-        continue;
-      }
-      const orderedMatch = trimmed.match(/^(\d+\.)\s+(.+)$/);
-      if (orderedMatch) {
-        blocks.push({
-          type: 'ordered',
-          marker: orderedMatch[1],
-          runs: this.parseInlineRuns(orderedMatch[2])
-        });
-        continue;
-      }
-      blocks.push({ type: 'paragraph', runs: this.parseInlineRuns(trimmed) });
+  private persistGuestSession(): void {
+    if (this.isLoggedIn()) {
+      return;
     }
-
-    return blocks.length > 0
-      ? blocks
-      : [{ type: 'paragraph', runs: [{ text: raw }] }];
+    const sid = this.sessionId();
+    const gtoken = this.guestToken();
+    if (!sid || !gtoken) {
+      return;
+    }
+    try {
+      const payload: StoredGuestSession = {
+        sessionId: sid,
+        guestToken: gtoken,
+        messages: this.messages()
+          .filter(m => !m.isError)
+          .slice(-20)
+          .map(m => ({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            messageId: m.messageId ?? null,
+            toolsUsed: m.toolsUsed,
+            recommendedProducts: m.recommendedProducts,
+            timestamp: m.timestamp,
+            feedback: m.feedback ?? null
+          }))
+      };
+      sessionStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
   }
 
-  private parseInlineRuns(text: string): InlineRun[] {
-    const runs: InlineRun[] = [];
-    const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
-
-    while ((match = tokenRegex.exec(text)) !== null) {
-      if (match.index > lastIndex) {
-        runs.push({ text: text.slice(lastIndex, match.index) });
-      }
-      const token = match[0];
-      if (token.startsWith('**') && token.endsWith('**')) {
-        runs.push({ text: token.slice(2, -2), bold: true });
-      } else if (token.startsWith('`') && token.endsWith('`')) {
-        runs.push({ text: token.slice(1, -1), code: true });
-      }
-      lastIndex = tokenRegex.lastIndex;
+  private tryRestoreGuestSession(): boolean {
+    if (this.isLoggedIn()) {
+      return false;
     }
-
-    if (lastIndex < text.length) {
-      runs.push({ text: text.slice(lastIndex) });
+    try {
+      const raw = sessionStorage.getItem(GUEST_STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as StoredGuestSession;
+      if (!parsed?.sessionId || !parsed?.guestToken || !Array.isArray(parsed.messages)) {
+        return false;
+      }
+      this.sessionId.set(parsed.sessionId);
+      this.guestToken.set(parsed.guestToken);
+      const restored: UiChatMessage[] = parsed.messages.map(m => ({
+        id: m.id || createLocalMsgId(),
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content: m.content,
+        blocks: parseMessageBlocks(m.content),
+        messageId: m.messageId ?? null,
+        toolsUsed: m.toolsUsed,
+        recommendedProducts: m.recommendedProducts,
+        timestamp: m.timestamp || this.nowLabel(),
+        feedback: m.feedback ?? null
+      }));
+      if (restored.length === 0) {
+        return false;
+      }
+      this.messages.set(restored);
+      this.suggestions.set(this.getRoleSuggestions(this.lastRoleKey));
+      return true;
+    } catch {
+      return false;
     }
-    return runs;
+  }
+
+  private clearGuestSessionStorage(): void {
+    try {
+      sessionStorage.removeItem(GUEST_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   }
 
   formatToolNames(tools: string[] | undefined): string[] {
@@ -302,31 +411,39 @@ export class ChatWidgetComponent implements OnDestroy {
     return this.chatbotService.resolveImageUrl(imageUrl);
   }
 
-  formatPrice(price?: string | null): string {
-    if (!price) {
-      return '';
+  openProduct(prod: RecommendedProduct): void {
+    const role = this.activeRoleKey();
+    if (role === 'WAREHOUSE') {
+      this.router.navigate(['/inventory']);
+      return;
     }
-    const num = Number(price);
-    if (Number.isNaN(num)) {
-      return price;
+    if (role === 'MANAGER') {
+      this.router.navigate(['/catalog']);
+      return;
     }
-    return `${num.toLocaleString('vi-VN')} ₫`;
-  }
-
-  openProductInShop(prod: RecommendedProduct): void {
     this.router.navigate(['/shop'], {
       queryParams: { q: prod.sku || prod.name }
     });
   }
 
   toggleOpen(): void {
-    this.isOpen.update(v => !v);
-    if (this.isOpen()) {
+    const next = !this.isOpen();
+    this.isOpen.set(next);
+    if (next) {
       if (!this.sessionId() && this.messages().length <= 1) {
         this.suggestions.set(this.getRoleSuggestions(this.activeRoleKey()));
       }
       setTimeout(() => this.chatInputEl?.nativeElement.focus(), 60);
+      this.scrollToBottom(true);
+    } else {
+      setTimeout(() => this.chatFabBtn?.nativeElement.focus(), 40);
     }
+  }
+
+  closeFromKeyboard(): void {
+    if (!this.isOpen()) return;
+    this.isOpen.set(false);
+    setTimeout(() => this.chatFabBtn?.nativeElement.focus(), 40);
   }
 
   toggleExpand(): void {
@@ -360,20 +477,22 @@ export class ChatWidgetComponent implements OnDestroy {
     this.chatbotService.getSessionMessages(session.id).subscribe({
       next: rows => {
         this.sessionId.set(session.id);
+        this.hasStreamError.set(false);
         this.messages.set(
           rows.map(r =>
-            this.createMessage(
-              r.role === 'user' ? 'user' : 'assistant',
-              r.content,
-              r.tools_used,
-              undefined,
-              null,
-              r.created_at
-            )
+            this.createMessage(r.role === 'user' ? 'user' : 'assistant', r.content, {
+              id: r.id,
+              messageId: r.role === 'assistant' ? r.id : null,
+              toolsUsed: r.tools_used,
+              recommendedProducts: r.recommended_products,
+              createdAt: r.created_at,
+              feedback: r.feedback ?? null
+            })
           )
         );
         this.showHistory.set(false);
         this.isLoadingHistory.set(false);
+        this.scrollToBottom(true);
       },
       error: () => {
         this.isLoadingHistory.set(false);
@@ -382,8 +501,7 @@ export class ChatWidgetComponent implements OnDestroy {
     });
   }
 
-  deleteHistorySession(event: Event, session: ChatSessionItem): void {
-    event.stopPropagation();
+  deleteHistorySession(session: ChatSessionItem): void {
     this.chatbotService.deleteSession(session.id).subscribe({
       next: () => {
         this.sessions.update(list => list.filter(s => s.id !== session.id));
@@ -395,10 +513,16 @@ export class ChatWidgetComponent implements OnDestroy {
     });
   }
 
-  resetConversation(): void {
+  resetConversation(clearGuest = true): void {
     this.activeStreamSub?.unsubscribe();
+    this.isSending.set(false);
+    this.activeStreamingAssistantId.set(null);
+    this.hasStreamError.set(false);
     this.sessionId.set(null);
     this.guestToken.set(null);
+    if (clearGuest) {
+      this.clearGuestSessionStorage();
+    }
     this.showHistory.set(false);
     this.clearPendingImage();
     const roleKey = this.activeRoleKey();
@@ -406,6 +530,10 @@ export class ChatWidgetComponent implements OnDestroy {
       this.createMessage('assistant', this.getRoleGreeting(roleKey))
     ]);
     this.suggestions.set(this.getRoleSuggestions(roleKey));
+  }
+
+  clearActiveProductContext(): void {
+    this.chatContext.clearActiveProduct();
   }
 
   triggerImagePicker(): void {
@@ -416,9 +544,52 @@ export class ChatWidgetComponent implements OnDestroy {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
-    if (!file) {
-      return;
+    if (file) {
+      this.attachImageFile(file);
     }
+  }
+
+  onComposerPaste(event: ClipboardEvent): void {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          this.attachImageFile(file, 'Ảnh dán từ clipboard.png');
+          return;
+        }
+      }
+    }
+  }
+
+  onDragOver(event: DragEvent): void {
+    if (event.dataTransfer?.types.includes('Files')) {
+      event.preventDefault();
+      this.isDraggingFile.set(true);
+    }
+  }
+
+  onDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (!current || !related || !current.contains(related)) {
+      this.isDraggingFile.set(false);
+    }
+  }
+
+  onFileDrop(event: DragEvent): void {
+    event.preventDefault();
+    this.isDraggingFile.set(false);
+    const file = event.dataTransfer?.files?.[0];
+    if (file) {
+      this.attachImageFile(file);
+    }
+  }
+
+  private attachImageFile(file: File, fallbackName?: string): void {
     const allowed = new Set(['image/jpeg', 'image/png', 'image/webp']);
     const allowedExt = /\.(jpe?g|png|webp)$/i;
     if (!allowed.has(file.type) && !allowedExt.test(file.name)) {
@@ -440,11 +611,14 @@ export class ChatWidgetComponent implements OnDestroy {
     reader.onload = () => {
       this.pendingImageBase64.set(String(reader.result || ''));
       this.pendingImageMime.set(resolvedMime);
-      this.pendingImageName.set(file.name);
-      if (!this.inputText.trim()) {
-        this.inputText = 'Đây là trái cây gì, cách bảo quản và cửa hàng có bán không?';
+      this.pendingImageName.set(file.name || fallbackName || 'image.jpg');
+      if (!this.inputText().trim()) {
+        this.inputText.set('Đây là trái cây gì, cách bảo quản và cửa hàng có bán không?');
       }
-      this.chatInputEl?.nativeElement.focus();
+      setTimeout(() => {
+        this.resizeComposer();
+        this.chatInputEl?.nativeElement.focus();
+      }, 20);
     };
     reader.readAsDataURL(file);
   }
@@ -453,6 +627,26 @@ export class ChatWidgetComponent implements OnDestroy {
     this.pendingImageBase64.set(null);
     this.pendingImageMime.set(null);
     this.pendingImageName.set('');
+  }
+
+  onInputChanged(event: Event): void {
+    const el = event.target as HTMLTextAreaElement;
+    this.inputText.set(el.value);
+    this.resizeComposer();
+  }
+
+  onComposerKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      this.send();
+    }
+  }
+
+  private resizeComposer(): void {
+    const el = this.chatInputEl?.nativeElement;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
   }
 
   copyReply(index: number): void {
@@ -472,13 +666,65 @@ export class ChatWidgetComponent implements OnDestroy {
     });
   }
 
+  toggleFeedback(msg: UiChatMessage, choice: 'up' | 'down'): void {
+    if (!msg.messageId) return;
+    const nextValue: ChatFeedbackValue = msg.feedback === choice ? 'none' : choice;
+    const prevValue = msg.feedback ?? null;
+    this.messages.update(list =>
+      list.map(m =>
+        m.id === msg.id ? { ...m, feedback: nextValue === 'none' ? null : nextValue } : m
+      )
+    );
+    this.chatbotService
+      .submitFeedback(msg.messageId, nextValue, this.guestToken())
+      .subscribe({
+        error: () => {
+          this.messages.update(list =>
+            list.map(m => (m.id === msg.id ? { ...m, feedback: prevValue } : m))
+          );
+          this.toast.error('Không thể gửi đánh giá lúc này.');
+        }
+      });
+  }
+
+  regenerateLast(): void {
+    if (this.isSending()) return;
+    const list = this.messages();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].role === 'user') {
+        this.dispatchPrompt(list[i].content, null, null, false);
+        return;
+      }
+    }
+  }
+
+  retryErrorMessage(msg: UiChatMessage): void {
+    if (this.isSending() || !msg.retryPrompt) return;
+    this.messages.update(list => list.filter(m => m.id !== msg.id));
+    this.dispatchPrompt(
+      msg.retryPrompt,
+      msg.retryImageBase64 ?? null,
+      msg.retryImageMime ?? null,
+      false
+    );
+  }
+
+  stopGeneration(): void {
+    if (!this.isSending()) return;
+    this.streamStoppedByUser = true;
+    this.activeStreamSub?.unsubscribe();
+    this.flushPendingStreamText();
+    this.isSending.set(false);
+    this.activeStreamingAssistantId.set(null);
+  }
+
   sendQuickPrompt(text: string): void {
-    this.inputText = text;
+    this.inputText.set(text);
     this.send();
   }
 
   send(): void {
-    const trimmed = this.inputText.trim();
+    const trimmed = this.inputText().trim();
     if ((!trimmed && !this.pendingImageBase64()) || this.isSending()) {
       return;
     }
@@ -487,18 +733,38 @@ export class ChatWidgetComponent implements OnDestroy {
     const imgB64 = this.pendingImageBase64();
     const imgMime = this.pendingImageMime();
 
-    this.inputText = '';
+    this.inputText.set('');
     this.clearPendingImage();
+    setTimeout(() => this.resizeComposer(), 0);
     this.showHistory.set(false);
-    this.messages.update(list => [
-      ...list,
-      this.createMessage('user', question, undefined, undefined, imgB64)
-    ]);
+
+    this.dispatchPrompt(question, imgB64, imgMime, true);
+  }
+
+  private dispatchPrompt(
+    question: string,
+    imgB64: string | null,
+    imgMime: string | null,
+    appendUserBubble: boolean
+  ): void {
+    if (appendUserBubble) {
+      this.messages.update(list => [
+        ...list,
+        this.createMessage('user', question, { imagePreview: imgB64 })
+      ]);
+    }
 
     this.isSending.set(true);
+    this.hasStreamError.set(false);
     this.streamingStatus.set('Đang phân tích câu hỏi...');
+    this.streamDoneReceived = false;
+    this.streamStoppedByUser = false;
+    this.activeStreamingAssistantId.set(null);
+    this.pendingStreamTargetId = null;
+    this.pendingStreamText = '';
+    this.scrollToBottom(true);
 
-    let assistantIndex = -1;
+    let assistantId: string | null = null;
     let accumulated = '';
 
     this.activeStreamSub = this.chatbotService
@@ -507,9 +773,39 @@ export class ChatWidgetComponent implements OnDestroy {
         session_id: this.sessionId(),
         guest_token: this.guestToken(),
         current_route: this.currentRoute(),
+        product_id: this.activeProductId(),
         image_base64: imgB64,
         image_mime_type: imgMime
       })
+      .pipe(
+        finalize(() => {
+          this.flushPendingStreamText();
+          if (!this.streamDoneReceived && !this.streamStoppedByUser && !accumulated) {
+            this.hasStreamError.set(true);
+            const hasErrAlready = this.messages().some(
+              (m, idx, arr) => idx === arr.length - 1 && m.isError
+            );
+            if (!hasErrAlready) {
+              this.messages.update(list => [
+                ...list,
+                this.createMessage(
+                  'assistant',
+                  'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.',
+                  {
+                    isError: true,
+                    retryPrompt: question,
+                    retryImageBase64: imgB64,
+                    retryImageMime: imgMime
+                  }
+                )
+              ]);
+            }
+          }
+          this.isSending.set(false);
+          this.activeStreamingAssistantId.set(null);
+          this.persistGuestSession();
+        })
+      )
       .subscribe({
         next: evt => {
           if (evt.type === 'status') {
@@ -518,37 +814,32 @@ export class ChatWidgetComponent implements OnDestroy {
           }
           if (evt.type === 'delta') {
             accumulated += evt.text;
-            if (assistantIndex === -1) {
-              this.messages.update(list => {
-                assistantIndex = list.length;
-                return [...list, this.createMessage('assistant', accumulated)];
-              });
+            if (!assistantId) {
+              const newMsg = this.createMessage('assistant', accumulated);
+              assistantId = newMsg.id;
+              this.activeStreamingAssistantId.set(assistantId);
+              this.messages.update(list => [...list, newMsg]);
+              this.handleAutoScrollAfterUpdate();
             } else {
-              this.messages.update(list =>
-                list.map((m, i) =>
-                  i === assistantIndex
-                    ? {
-                        ...m,
-                        content: accumulated,
-                        blocks: this.parseMessageBlocks(accumulated)
-                      }
-                    : m
-                )
-              );
+              this.scheduleStreamTextUpdate(assistantId, accumulated);
             }
             return;
           }
           if (evt.type === 'done') {
+            this.streamDoneReceived = true;
+            this.flushPendingStreamText();
             this.sessionId.set(evt.session_id);
             if (evt.guest_token) {
               this.guestToken.set(evt.guest_token);
             }
-            if (assistantIndex !== -1) {
+            if (assistantId) {
+              const targetId = assistantId;
               this.messages.update(list =>
-                list.map((m, i) =>
-                  i === assistantIndex
+                list.map(m =>
+                  m.id === targetId
                     ? {
                         ...m,
+                        messageId: evt.message_id ?? m.messageId,
                         toolsUsed: evt.tools_used,
                         recommendedProducts: evt.recommended_products
                       }
@@ -560,27 +851,96 @@ export class ChatWidgetComponent implements OnDestroy {
               this.suggestions.set(evt.suggestions);
             }
             this.isSending.set(false);
+            this.activeStreamingAssistantId.set(null);
+            this.persistGuestSession();
+            this.handleAutoScrollAfterUpdate();
           }
         },
         error: err => {
+          this.streamDoneReceived = true; // handled explicitly here
+          this.hasStreamError.set(true);
           const errMsg =
             err?.message ||
             'Không thể kết nối tới Trợ lý AI lúc này. Vui lòng thử lại sau.';
           this.messages.update(list => [
             ...list,
-            this.createMessage('assistant', errMsg)
+            this.createMessage('assistant', errMsg, {
+              isError: true,
+              retryPrompt: question,
+              retryImageBase64: imgB64,
+              retryImageMime: imgMime
+            })
           ]);
           this.isSending.set(false);
+          this.activeStreamingAssistantId.set(null);
+          this.handleAutoScrollAfterUpdate();
         }
       });
   }
 
-  private scrollToBottom(): void {
+  private scheduleStreamTextUpdate(targetId: string, fullText: string): void {
+    this.pendingStreamTargetId = targetId;
+    this.pendingStreamText = fullText;
+    if (this.pendingRafId !== null) {
+      return;
+    }
+    this.pendingRafId = requestAnimationFrame(() => {
+      this.pendingRafId = null;
+      this.flushPendingStreamText();
+    });
+  }
+
+  private flushPendingStreamText(): void {
+    if (this.pendingRafId !== null) {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
+    const targetId = this.pendingStreamTargetId;
+    if (!targetId) return;
+    const text = this.pendingStreamText;
+    this.pendingStreamTargetId = null;
+    this.messages.update(list =>
+      list.map(m =>
+        m.id === targetId
+          ? {
+              ...m,
+              content: text,
+              blocks: parseMessageBlocks(text)
+            }
+          : m
+      )
+    );
+    this.handleAutoScrollAfterUpdate();
+  }
+
+  onMessagesScroll(): void {
+    const el = this.messagesContainer?.nativeElement;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distanceFromBottom < 80;
+    this.isNearBottom.set(near);
+    if (near) {
+      this.hasNewBelow.set(false);
+    }
+  }
+
+  private handleAutoScrollAfterUpdate(): void {
+    if (this.isNearBottom()) {
+      this.scrollToBottom(false);
+    } else {
+      this.hasNewBelow.set(true);
+    }
+  }
+
+  scrollToBottom(force = false): void {
     setTimeout(() => {
       const el = this.messagesContainer?.nativeElement;
-      if (el) {
+      if (!el) return;
+      if (force || this.isNearBottom()) {
         el.scrollTop = el.scrollHeight;
+        this.isNearBottom.set(true);
+        this.hasNewBelow.set(false);
       }
-    }, 30);
+    }, 25);
   }
 }

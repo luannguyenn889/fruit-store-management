@@ -5,7 +5,7 @@ Nhiệm vụ: Cung cấp các REST & SSE endpoint cho Trợ lý AI FruitStore (`
 
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +22,8 @@ from app.schemas.chat import (
     ChatResponse,
     ChatSessionResponse,
     ChatUsageStatsResponse,
+    MessageFeedbackRequest,
+    MessageFeedbackResponse,
 )
 from app.services import chatbot_service
 
@@ -63,23 +65,30 @@ async def send_chat_message(
     summary="Gửi tin nhắn trò chuyện với Trợ lý AI Gemini (SSE Streaming)",
 )
 async def stream_chat_message(
+    request: Request,
     payload: ChatRequest,
     actor: ChatActor = Depends(get_optional_actor),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """Streaming phản hồi theo thời gian thực qua Server-Sent Events (`text/event-stream`)."""
-    generator = chatbot_service.stream_chat(
+    """Kiểm tra đầu vào trước khi mở stream SSE, sau đó stream phản hồi theo thời gian thực."""
+    ctx = await chatbot_service.prepare_chat_stream(
         db=db,
         actor=actor,
         message=payload.message,
         session_id=payload.session_id,
-        request_id=x_request_id or "chatbot-req",
         guest_token=payload.guest_token,
         current_route=payload.current_route,
         product_id=payload.product_id,
         image_base64=payload.image_base64,
         image_mime_type=payload.image_mime_type,
+    )
+    generator = chatbot_service.stream_chat(
+        db=db,
+        actor=actor,
+        ctx=ctx,
+        request_id=x_request_id or "chatbot-req",
+        is_disconnected=request.is_disconnected,
     )
     return StreamingResponse(
         generator,
@@ -88,6 +97,26 @@ async def stream_chat_message(
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.patch(
+    "/messages/{message_id}/feedback",
+    response_model=MessageFeedbackResponse,
+    summary="Đánh giá phản hồi của Trợ lý AI (Hữu ích / Chưa hữu ích)",
+)
+async def submit_message_feedback(
+    message_id: UUID,
+    payload: MessageFeedbackRequest,
+    actor: ChatActor = Depends(get_optional_actor),
+    db: AsyncSession = Depends(get_db),
+) -> MessageFeedbackResponse:
+    return await chatbot_service.submit_message_feedback(
+        db=db,
+        actor=actor,
+        message_id=message_id,
+        feedback=payload.feedback,
+        guest_token=payload.guest_token,
     )
 
 
