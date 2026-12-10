@@ -1,7 +1,7 @@
 @echo off
-if "%1" neq "spawned" (
+if /i "%~1" neq "spawned" (
     start "Fresh Orchard Frontend (Angular)" cmd /k ""%~f0" spawned"
-    exit /b
+    exit /b 0
 )
 
 title Fresh Orchard Frontend (Angular)
@@ -10,6 +10,6 @@ echo ====================================================
 echo   Khoi dong Fresh Orchard Frontend (Angular)
 echo   Trang chu: http://localhost:4200
 echo ====================================================
-cd /d "%~dp0\frontend"
+cd /d "%~dp0frontend"
 npm start
 pause
