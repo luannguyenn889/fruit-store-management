@@ -8,7 +8,9 @@ Nhiệm vụ: Điểm khởi chạy chính (Entrypoint) của Order Service tạ
           - Sẵn sàng gắn router `customers` và `orders` (TV2) vào `/api/v1`.
 """
 
+from contextlib import asynccontextmanager
 import logging
+from typing import AsyncIterator
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -21,6 +23,22 @@ from app.db.session import get_db
 
 logger = logging.getLogger("order-service")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
+    """
+    Vòng đời khởi động/tắt của Order Service.
+    TODO (TV2 - mục 2.7): Khởi chạy background task (`asyncio.create_task`)
+    định kỳ 60 giây gọi logic `expire-overdue` để tự hủy đơn quá 15 phút và nhả kho,
+    sau đó cancel task gọn gàng ở phần shutdown sau `yield`.
+    """
+    logger.info("Order Service starting up on port %s", settings.PORT)
+    try:
+        yield
+    finally:
+        logger.info("Order Service shutting down")
+
+
 app = FastAPI(
     title=settings.SERVICE_NAME,
     version="1.0.0",
@@ -30,6 +48,7 @@ app = FastAPI(
     ),
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 register_exception_handlers(app)

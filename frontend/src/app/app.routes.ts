@@ -4,7 +4,7 @@
  *           - `/shop`: Cửa hàng trực tuyến (Storefront) công khai cho Khách hàng.
  *           - `/profile`: Hồ sơ cá nhân & đổi mật khẩu cho Khách hàng (yêu cầu đăng nhập).
  *           - `/login`, `/register`: Màn hình xác thực.
- *           - `/dashboard`, `/catalog`, `/inventory`, `/procurement`, `/users`: Khu vực quản trị nội bộ (chặn theo `roleGuard`).
+ *           - `/dashboard`, `/pos`, `/orders`, `/payments`, `/catalog`, `/inventory`, `/procurement`, `/users`: Khu vực quản trị nội bộ (chặn theo `roleGuard`).
  */
 
 import { Routes } from '@angular/router';
@@ -18,6 +18,9 @@ import { InventoryComponent } from './features/inventory/inventory.component';
 import { ProcurementComponent } from './features/procurement/procurement.component';
 import { UsersComponent } from './features/users/users.component';
 import { AuditLogsComponent } from './features/audit-logs/audit-logs.component';
+import { PosComponent } from './features/pos/pos.component';
+import { OrdersComponent } from './features/orders/orders.component';
+import { PaymentsComponent } from './features/payments/payments.component';
 import { LandingComponent } from './features/landing/landing.component';
 import { ShopComponent } from './features/shop/shop.component';
 import { CustomerProfileComponent } from './features/profile/customer-profile.component';
@@ -37,6 +40,21 @@ export const routes: Routes = [
     path: 'dashboard',
     component: DashboardComponent,
     canActivate: [authGuard, roleGuard(INTERNAL_ROLES)]
+  },
+  {
+    path: 'pos',
+    component: PosComponent,
+    canActivate: [authGuard, roleGuard(['ADMIN', 'MANAGER', 'STAFF'])]
+  },
+  {
+    path: 'orders',
+    component: OrdersComponent,
+    canActivate: [authGuard, roleGuard(['ADMIN', 'MANAGER', 'STAFF'])]
+  },
+  {
+    path: 'payments',
+    component: PaymentsComponent,
+    canActivate: [authGuard, roleGuard(['ADMIN', 'MANAGER', 'STAFF'])]
   },
   {
     path: 'catalog',
