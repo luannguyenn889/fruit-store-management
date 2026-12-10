@@ -1,0 +1,387 @@
+<!-- ==========================================================================
+     MODULE: features/orders/orders.component.html
+     NHIỆM VỤ: Giao diện Quản lý Đơn hàng (`/orders`): lọc, phân trang,
+               drawer chi tiết, lịch sử trạng thái, chuyển trạng thái & hủy đơn.
+     ========================================================================== -->
+
+<app-admin-layout sectionTitle="Bán hàng & Thu ngân" pageTitle="Quản lý Đơn hàng">
+  <div class="orders-content">
+    <section class="page-header-row">
+      <div>
+        <h1 class="page-title">Quản lý Đơn hàng (POS & Online)</h1>
+        <p class="page-subtitle">
+          Theo dõi đơn hàng đa kênh, xem snapshot sản phẩm, lịch sử chuyển trạng thái và hủy đơn hoàn tồn kho.
+        </p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="secondary-btn" (click)="loadOrders(currentPage())">
+          Làm mới
+        </button>
+      </div>
+    </section>
+
+    <!-- BỘ LỌC -->
+    <section class="filter-bar-card">
+      <div class="filter-inputs-grid">
+        <div class="filter-field">
+          <label for="ord-search" class="field-label">Tìm mã đơn / SĐT</label>
+          <input
+            id="ord-search"
+            type="text"
+            [(ngModel)]="searchQuery"
+            (keyup.enter)="applyFilters()"
+            placeholder="Nhập mã đơn (VD: ORD-...) hoặc SĐT..."
+            class="text-input"
+          />
+        </div>
+
+        <div class="filter-field">
+          <label for="ord-channel" class="field-label">Kênh bán</label>
+          <select
+            id="ord-channel"
+            [(ngModel)]="filterChannel"
+            (change)="applyFilters()"
+            class="select-input"
+          >
+            <option value="">Tất cả kênh</option>
+            <option value="POS">Tại quầy (POS)</option>
+            <option value="ONLINE">Trực tuyến (ONLINE)</option>
+          </select>
+        </div>
+
+        <div class="filter-field">
+          <label for="ord-status" class="field-label">Trạng thái</label>
+          <select
+            id="ord-status"
+            [(ngModel)]="filterStatus"
+            (change)="applyFilters()"
+            class="select-input"
+          >
+            <option value="">Tất cả trạng thái</option>
+            <option value="PENDING_PAYMENT">Chờ thanh toán</option>
+            <option value="PAID">Đã thanh toán</option>
+            <option value="PROCESSING">Đang xử lý</option>
+            <option value="SHIPPING">Đang giao</option>
+            <option value="COMPLETED">Hoàn thành</option>
+            <option value="CANCELLED">Đã hủy</option>
+            <option value="EXPIRED">Hết hạn</option>
+          </select>
+        </div>
+
+        <div class="filter-field">
+          <label for="ord-from" class="field-label">Từ ngày</label>
+          <input id="ord-from" type="date" [(ngModel)]="filterFromDate" class="text-input" />
+        </div>
+
+        <div class="filter-field">
+          <label for="ord-to" class="field-label">Đến ngày</label>
+          <input id="ord-to" type="date" [(ngModel)]="filterToDate" class="text-input" />
+        </div>
+
+        <div class="filter-actions">
+          <button type="button" class="primary-btn" (click)="applyFilters()">Lọc</button>
+          <button type="button" class="ghost-btn" (click)="resetFilters()">Đặt lại</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- BẢNG ĐƠN HÀNG -->
+    <section class="table-card">
+      <div class="table-card-header">
+        <h2 class="section-title">Danh sách đơn hàng ({{ totalOrders() }})</h2>
+      </div>
+
+      @if (isLoading()) {
+        <app-skeleton-loader variant="table" [rows]="6" [columns]="7"></app-skeleton-loader>
+      }
+
+      @if (!isLoading() && loadError()) {
+        <div class="state-box error-state-box" role="alert">
+          <p class="state-title">Chưa tải được danh sách đơn hàng</p>
+          <p class="state-desc">{{ loadError() }}</p>
+          <button type="button" class="primary-btn" (click)="loadOrders(currentPage())">
+            Thử tải lại
+          </button>
+        </div>
+      }
+
+      @if (!isLoading() && !loadError() && orders().length === 0) {
+        <div class="state-box">
+          <p class="state-title">Không có đơn hàng nào phù hợp</p>
+          <p class="state-desc">Hãy thử xóa bộ lọc hoặc tạo đơn hàng mới tại quầy POS.</p>
+          <button type="button" class="secondary-btn" (click)="resetFilters()">
+            Đặt lại bộ lọc
+          </button>
+        </div>
+      }
+
+      @if (!isLoading() && !loadError() && orders().length > 0) {
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>MÃ ĐƠN</th>
+                <th>KÊNH</th>
+                <th>KHÁCH HÀNG</th>
+                <th>NGÀY TẠO</th>
+                <th class="text-right">TỔNG TIỀN</th>
+                <th>TRẠNG THÁI ĐƠN</th>
+                <th>THANH TOÁN</th>
+                <th class="text-right">THAO TÁC</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (ord of orders(); track ord.id) {
+                <tr>
+                  <td>
+                    <span class="code-badge">{{ ord.order_code }}</span>
+                  </td>
+                  <td>
+                    <span class="channel-pill">{{ ord.channel }}</span>
+                  </td>
+                  <td>
+                    <div class="cell-primary">{{ ord.customer_name || 'Khách vãng lai' }}</div>
+                    @if (ord.customer_phone) {
+                      <div class="cell-sub">{{ ord.customer_phone }}</div>
+                    }
+                  </td>
+                  <td>{{ ord.created_at | date: 'dd/MM/yyyy HH:mm' }}</td>
+                  <td class="text-right num-cell strong-num">{{ formatVnd(ord.total_amount) }}</td>
+                  <td>
+                    <span
+                      class="status-badge"
+                      [class.status-pending]="ord.status === 'PENDING_PAYMENT'"
+                      [class.status-ok]="ord.status === 'PAID' || ord.status === 'COMPLETED'"
+                      [class.status-info]="ord.status === 'PROCESSING' || ord.status === 'SHIPPING'"
+                      [class.status-danger]="ord.status === 'CANCELLED' || ord.status === 'EXPIRED'"
+                    >
+                      <span class="status-dot"></span>
+                      {{ formatStatusLabel(ord.status) }}
+                    </span>
+                  </td>
+                  <td>{{ formatPaymentStatusLabel(ord.payment_status) }}</td>
+                  <td class="text-right">
+                    <button
+                      type="button"
+                      class="table-action-btn"
+                      (click)="openOrderDrawer(ord)"
+                    >
+                      Chi tiết
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <app-pagination
+          [currentPage]="currentPage()"
+          [totalPages]="totalPages()"
+          [totalItems]="totalOrders()"
+          [pageSize]="pageSize()"
+          (pageChange)="loadOrders($event)"
+        ></app-pagination>
+      }
+    </section>
+  </div>
+</app-admin-layout>
+
+<!-- =========================================================================
+     DRAWER CHI TIẾT ĐƠN HÀNG & LỊCH SỬ TRẠNG THÁI
+     ========================================================================= -->
+@if (showDrawer() && selectedOrder(); as ord) {
+  <div class="drawer-backdrop" (click)="closeDrawer()">
+    <aside
+      class="drawer-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="drawer-order-title"
+      (click)="$event.stopPropagation()"
+    >
+      <div class="drawer-header">
+        <div>
+          <h3 id="drawer-order-title" class="drawer-title">Đơn hàng {{ ord.order_code }}</h3>
+          <div class="cell-sub">
+            {{ ord.channel }} • {{ ord.created_at | date: 'dd/MM/yyyy HH:mm' }}
+          </div>
+        </div>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeDrawer()">
+          ✕
+        </button>
+      </div>
+
+      <div class="drawer-body">
+        @if (isLoadingDetail()) {
+          <app-skeleton-loader variant="list" [rows]="4" [columns]="2"></app-skeleton-loader>
+        }
+
+        <div class="order-meta-card">
+          <div><strong>Khách hàng:</strong> {{ ord.customer_name || 'Khách vãng lai' }}</div>
+          <div><strong>Trạng thái đơn:</strong> {{ formatStatusLabel(ord.status) }}</div>
+          <div><strong>Thanh toán:</strong> {{ formatPaymentStatusLabel(ord.payment_status) }}</div>
+          <div><strong>Tổng thanh toán:</strong> {{ formatVnd(ord.total_amount) }}</div>
+          @if (ord.shipping_address_snapshot) {
+            <div class="full-span">
+              <strong>Địa chỉ giao:</strong> {{ ord.shipping_address_snapshot }}
+            </div>
+          }
+          @if (ord.note) {
+            <div class="full-span"><strong>Ghi chú:</strong> {{ ord.note }}</div>
+          }
+        </div>
+
+        @if (canManageOrders()) {
+          <div class="drawer-actions-bar">
+            @for (nextSt of getAllowedNextStatuses(ord.status); track nextSt) {
+              <button
+                type="button"
+                class="primary-btn compact-btn"
+                (click)="openStatusModal(nextSt)"
+              >
+                Chuyển sang: {{ formatStatusLabel(nextSt) }}
+              </button>
+            }
+            @if (canCancelOrder(ord.status)) {
+              <button
+                type="button"
+                class="danger-btn compact-btn"
+                (click)="openCancelModal()"
+              >
+                Hủy đơn hàng
+              </button>
+            }
+          </div>
+        }
+
+        <section>
+          <h4 class="sub-heading">Sản phẩm trong đơn ({{ ord.items?.length ?? 0 }})</h4>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>SẢN PHẨM</th>
+                  <th class="text-right">SL</th>
+                  <th class="text-right">ĐƠN GIÁ</th>
+                  <th class="text-right">THÀNH TIỀN</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (item of ord.items || []; track item.id) {
+                  <tr>
+                    <td>
+                      <div class="cell-primary">{{ item.product_name_snapshot }}</div>
+                      <div class="cell-sub">{{ item.product_sku_snapshot }}</div>
+                    </td>
+                    <td class="text-right num-cell">
+                      {{ formatQty(item.quantity) }} {{ item.unit_snapshot }}
+                    </td>
+                    <td class="text-right num-cell">{{ formatVnd(item.unit_price_snapshot) }}</td>
+                    <td class="text-right num-cell strong-num">{{ formatVnd(item.line_total) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section>
+          <h4 class="sub-heading">Lịch sử chuyển trạng thái</h4>
+          @if (orderHistory().length === 0) {
+            <p class="cell-sub">Chưa có lịch sử chuyển trạng thái chi tiết.</p>
+          } @else {
+            <ul class="history-timeline">
+              @for (h of orderHistory(); track h.id) {
+                <li class="history-item">
+                  <div class="history-top">
+                    <strong>
+                      {{ h.old_status ? formatStatusLabel(h.old_status) + ' → ' : '' }}
+                      {{ formatStatusLabel(h.new_status) }}
+                    </strong>
+                    <span class="cell-sub">{{ h.changed_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                  </div>
+                  @if (h.note) {
+                    <div class="history-note">{{ h.note }}</div>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </section>
+      </div>
+    </aside>
+  </div>
+}
+
+<!-- =========================================================================
+     MODAL XÁC NHẬN CHUYỂN TRẠNG THÁI / HỦY ĐƠN (BẮT BUỘC LÝ DO)
+     ========================================================================= -->
+@if (showActionModal() && selectedOrder(); as ord) {
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ord-action-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="ord-action-title" class="modal-title">
+          {{
+            actionMode() === 'cancel'
+              ? 'Xác nhận hủy đơn ' + ord.order_code
+              : 'Chuyển trạng thái đơn ' + ord.order_code
+          }}
+        </h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeActionModal()">
+          ✕
+        </button>
+      </div>
+
+      <div class="modal-body">
+        @if (actionMode() === 'cancel') {
+          <p class="confirm-text">
+            Hủy đơn hàng <strong>{{ ord.order_code }}</strong> sẽ giải phóng giữ hàng / hoàn lại tồn kho tương ứng.
+          </p>
+        } @else {
+          <p class="confirm-text">
+            Xác nhận chuyển trạng thái đơn <strong>{{ ord.order_code }}</strong> sang
+            <strong>{{ formatStatusLabel(targetNextStatus()) }}</strong>?
+          </p>
+        }
+
+        <div class="form-group">
+          <label for="ord-action-reason" class="field-label">
+            Lý do / Ghi chú <span class="required-mark">*</span>
+          </label>
+          <textarea
+            id="ord-action-reason"
+            rows="3"
+            [(ngModel)]="actionReason"
+            placeholder="Nhập lý do thực hiện thao tác..."
+            class="textarea-input"
+          ></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button
+            type="button"
+            class="ghost-btn"
+            [disabled]="isSubmittingAction()"
+            (click)="closeActionModal()"
+          >
+            Quay lại
+          </button>
+          <button
+            type="button"
+            [class]="actionMode() === 'cancel' ? 'danger-btn' : 'primary-btn'"
+            [disabled]="isSubmittingAction()"
+            (click)="submitOrderAction()"
+          >
+            {{
+              isSubmittingAction()
+                ? 'Đang xử lý...'
+                : actionMode() === 'cancel'
+                  ? 'Xác nhận hủy đơn'
+                  : 'Xác nhận chuyển'
+            }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+}

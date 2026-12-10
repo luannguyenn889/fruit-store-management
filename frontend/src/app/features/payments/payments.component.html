@@ -1,0 +1,402 @@
+<!-- ==========================================================================
+     MODULE: features/payments/payments.component.html
+     NHIỆM VỤ: Giao diện Quản lý Giao dịch, Nhật ký sự kiện & Hoàn tiền (`/payments`).
+     ========================================================================== -->
+
+<app-admin-layout sectionTitle="Bán hàng & Thu ngân" pageTitle="Giao dịch & Thanh toán">
+  <div class="payments-content">
+    <section class="page-header-row">
+      <div>
+        <h1 class="page-title">Giao dịch & Thanh toán</h1>
+        <p class="page-subtitle">
+          Theo dõi giao dịch đa phương thức (CASH, BANK_QR, Mock), nhật ký sự kiện webhook và hoàn tiền theo phân quyền.
+        </p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="secondary-btn" (click)="loadPayments(currentPage())">
+          Làm mới
+        </button>
+      </div>
+    </section>
+
+    <!-- BỘ LỌC -->
+    <section class="filter-bar-card">
+      <div class="filter-inputs-grid">
+        <div class="filter-field">
+          <label for="pay-search" class="field-label">Tìm mã đơn / mã giao dịch</label>
+          <input
+            id="pay-search"
+            type="text"
+            [(ngModel)]="searchQuery"
+            (keyup.enter)="applyFilters()"
+            placeholder="Nhập mã đơn (ORD-...) hoặc mã giao dịch..."
+            class="text-input"
+          />
+        </div>
+
+        <div class="filter-field">
+          <label for="pay-method" class="field-label">Phương thức</label>
+          <select
+            id="pay-method"
+            [(ngModel)]="filterMethod"
+            (change)="applyFilters()"
+            class="select-input"
+          >
+            <option value="">Tất cả phương thức</option>
+            <option value="CASH">Tiền mặt (CASH)</option>
+            <option value="BANK_QR">VietQR (BANK_QR)</option>
+            <option value="VNPAY_MOCK">VNPay Mock</option>
+            <option value="MOMO_MOCK">MoMo Mock</option>
+          </select>
+        </div>
+
+        <div class="filter-field">
+          <label for="pay-status" class="field-label">Trạng thái</label>
+          <select
+            id="pay-status"
+            [(ngModel)]="filterStatus"
+            (change)="applyFilters()"
+            class="select-input"
+          >
+            <option value="">Tất cả trạng thái</option>
+            <option value="PENDING">Chờ thanh toán</option>
+            <option value="SUCCEEDED">Thành công</option>
+            <option value="FAILED">Thất bại</option>
+            <option value="REFUNDED">Đã hoàn tiền</option>
+          </select>
+        </div>
+
+        <div class="filter-actions">
+          <button type="button" class="primary-btn" (click)="applyFilters()">Lọc</button>
+          <button type="button" class="ghost-btn" (click)="resetFilters()">Đặt lại</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- BẢNG GIAO DỊCH -->
+    <section class="table-card">
+      <div class="table-card-header">
+        <h2 class="section-title">Danh sách giao dịch ({{ totalPayments() }})</h2>
+      </div>
+
+      @if (isLoading()) {
+        <app-skeleton-loader variant="table" [rows]="6" [columns]="7"></app-skeleton-loader>
+      }
+
+      @if (!isLoading() && loadError()) {
+        <div class="state-box error-state-box" role="alert">
+          <p class="state-title">Chưa tải được danh sách giao dịch</p>
+          <p class="state-desc">{{ loadError() }}</p>
+          <button type="button" class="primary-btn" (click)="loadPayments(currentPage())">
+            Thử tải lại
+          </button>
+        </div>
+      }
+
+      @if (!isLoading() && !loadError() && payments().length === 0) {
+        <div class="state-box">
+          <p class="state-title">Chưa có giao dịch thanh toán phù hợp</p>
+          <p class="state-desc">Hãy thử đặt lại bộ lọc hoặc thực hiện thanh toán tại quầy POS.</p>
+          <button type="button" class="secondary-btn" (click)="resetFilters()">
+            Đặt lại bộ lọc
+          </button>
+        </div>
+      }
+
+      @if (!isLoading() && !loadError() && payments().length > 0) {
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>MÃ ĐƠN HÀNG</th>
+                <th>PHƯƠNG THỨC</th>
+                <th class="text-right">SỐ TIỀN</th>
+                <th>TRẠNG THÁI</th>
+                <th>MÃ ĐỐI TÁC</th>
+                <th>THỜI GIAN THU</th>
+                <th class="text-right">THAO TÁC</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (pay of payments(); track pay.id) {
+                <tr>
+                  <td>
+                    <span class="code-badge">{{ pay.order_code }}</span>
+                  </td>
+                  <td>{{ formatMethodLabel(pay.method) }}</td>
+                  <td class="text-right num-cell strong-num">{{ formatVnd(pay.amount) }}</td>
+                  <td>
+                    <span
+                      class="status-badge"
+                      [class.status-pending]="pay.status === 'PENDING'"
+                      [class.status-ok]="pay.status === 'SUCCEEDED'"
+                      [class.status-danger]="pay.status === 'FAILED'"
+                      [class.status-refunded]="pay.status === 'REFUNDED'"
+                    >
+                      <span class="status-dot"></span>
+                      {{ formatStatusLabel(pay.status) }}
+                    </span>
+                  </td>
+                  <td>
+                    <span class="cell-sub">{{ pay.provider_transaction_id || '—' }}</span>
+                  </td>
+                  <td>
+                    {{ pay.paid_at ? (pay.paid_at | date: 'dd/MM/yyyy HH:mm') : '—' }}
+                  </td>
+                  <td class="text-right actions-cell">
+                    <button
+                      type="button"
+                      class="table-action-btn"
+                      (click)="openPaymentDrawer(pay)"
+                    >
+                      Chi tiết & Event
+                    </button>
+
+                    @if (canConfirmPayment() && pay.status === 'PENDING') {
+                      <button
+                        type="button"
+                        class="table-action-btn confirm-link-btn"
+                        (click)="openConfirmModal(pay)"
+                      >
+                        Xác nhận thu
+                      </button>
+                    }
+
+                    @if (canRefund() && pay.status === 'SUCCEEDED' && getRemainingRefundable(pay) > 0) {
+                      <button
+                        type="button"
+                        class="table-action-btn danger-link-btn"
+                        (click)="openRefundModal(pay)"
+                      >
+                        Hoàn tiền
+                      </button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <app-pagination
+          [currentPage]="currentPage()"
+          [totalPages]="totalPages()"
+          [totalItems]="totalPayments()"
+          [pageSize]="pageSize()"
+          (pageChange)="loadPayments($event)"
+        ></app-pagination>
+      }
+    </section>
+  </div>
+</app-admin-layout>
+
+<!-- =========================================================================
+     DRAWER CHI TIẾT GIAO DỊCH, PAYMENT EVENTS & REFUNDS
+     ========================================================================= -->
+@if (showDrawer() && selectedPayment(); as pay) {
+  <div class="drawer-backdrop" (click)="closeDrawer()">
+    <aside
+      class="drawer-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="drawer-pay-title"
+      (click)="$event.stopPropagation()"
+    >
+      <div class="drawer-header">
+        <div>
+          <h3 id="drawer-pay-title" class="drawer-title">Giao dịch đơn {{ pay.order_code }}</h3>
+          <div class="cell-sub">ID: {{ pay.id }}</div>
+        </div>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeDrawer()">
+          ✕
+        </button>
+      </div>
+
+      <div class="drawer-body">
+        @if (isLoadingDetail()) {
+          <app-skeleton-loader variant="list" [rows]="4" [columns]="2"></app-skeleton-loader>
+        }
+
+        <div class="meta-card">
+          <div><strong>Phương thức:</strong> {{ formatMethodLabel(pay.method) }}</div>
+          <div><strong>Trạng thái:</strong> {{ formatStatusLabel(pay.status) }}</div>
+          <div><strong>Số tiền:</strong> {{ formatVnd(pay.amount) }}</div>
+          <div><strong>Còn có thể hoàn:</strong> {{ formatVnd(getRemainingRefundable(pay)) }}</div>
+          <div class="full-span">
+            <strong>Idempotency-Key:</strong> <span class="mono-text">{{ pay.idempotency_key }}</span>
+          </div>
+        </div>
+
+        <section>
+          <h4 class="sub-heading">Nhật ký sự kiện thanh toán ({{ paymentEvents().length }})</h4>
+          @if (paymentEvents().length === 0) {
+            <p class="cell-sub">Chưa ghi nhận sự kiện nào.</p>
+          } @else {
+            <ul class="event-list">
+              @for (evt of paymentEvents(); track evt.id) {
+                <li class="event-item">
+                  <div class="event-top">
+                    <span class="code-badge">{{ evt.event_type }}</span>
+                    <span class="cell-sub">{{ evt.created_at | date: 'dd/MM/yyyy HH:mm:ss' }}</span>
+                  </div>
+                  @if (evt.provider_event_id) {
+                    <div class="cell-sub">Event ID: {{ evt.provider_event_id }}</div>
+                  }
+                  @if (evt.raw_payload) {
+                    <pre class="json-pre">{{ formatJsonPayload(evt.raw_payload) }}</pre>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </section>
+
+        @if ((pay.refunds?.length ?? 0) > 0) {
+          <section>
+            <h4 class="sub-heading">Lịch sử hoàn tiền ({{ pay.refunds?.length }})</h4>
+            <ul class="event-list">
+              @for (ref of pay.refunds!; track ref.id) {
+                <li class="event-item">
+                  <div class="event-top">
+                    <strong>{{ formatVnd(ref.amount) }} ({{ ref.status }})</strong>
+                    <span class="cell-sub">{{ ref.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                  </div>
+                  <div class="cell-sub">Lý do: {{ ref.reason }}</div>
+                </li>
+              }
+            </ul>
+          </section>
+        }
+      </div>
+    </aside>
+  </div>
+}
+
+<!-- =========================================================================
+     MODAL XÁC NHẬN THU TIỀN (PENDING -> SUCCEEDED)
+     ========================================================================= -->
+@if (showConfirmModal() && confirmTargetPayment(); as pay) {
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pay-confirm-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="pay-confirm-title" class="modal-title">Xác nhận thu tiền giao dịch</h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeConfirmModal()">
+          ✕
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <p class="confirm-text">
+          Xác nhận đã thu đủ <strong>{{ formatVnd(pay.amount) }}</strong> cho đơn hàng
+          <strong>{{ pay.order_code }}</strong> ({{ formatMethodLabel(pay.method) }})?
+        </p>
+
+        <div class="modal-footer">
+          <button
+            type="button"
+            class="ghost-btn"
+            [disabled]="isProcessingConfirm()"
+            (click)="closeConfirmModal()"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            class="primary-btn"
+            [disabled]="isProcessingConfirm()"
+            (click)="submitConfirmPayment()"
+          >
+            {{ isProcessingConfirm() ? 'Đang xác nhận...' : 'Xác nhận đã thu' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
+
+<!-- =========================================================================
+     MODAL HOÀN TIỀN (REFUND - CHỈ MANAGER / ADMIN)
+     ========================================================================= -->
+@if (showRefundModal() && refundTargetPayment(); as pay) {
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="refund-modal-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="refund-modal-title" class="modal-title">Hoàn tiền đơn {{ pay.order_code }}</h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeRefundModal()">
+          ✕
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="meta-card">
+          <div><strong>Đã thu:</strong> {{ formatVnd(pay.amount) }}</div>
+          <div><strong>Tối đa có thể hoàn:</strong> {{ formatVnd(getRemainingRefundable(pay)) }}</div>
+        </div>
+
+        @if (!refundConfirmStep()) {
+          <div class="form-group">
+            <label for="refund-amount-input" class="field-label">
+              Số tiền hoàn (VNĐ) <span class="required-mark">*</span>
+            </label>
+            <input
+              id="refund-amount-input"
+              type="number"
+              min="1"
+              [max]="getRemainingRefundable(pay)"
+              step="1000"
+              [(ngModel)]="refundAmount"
+              class="text-input"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="refund-reason-input" class="field-label">
+              Lý do hoàn tiền <span class="required-mark">*</span>
+            </label>
+            <textarea
+              id="refund-reason-input"
+              rows="3"
+              [(ngModel)]="refundReason"
+              placeholder="Nhập lý do hoàn tiền cho khách hàng..."
+              class="textarea-input"
+            ></textarea>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="ghost-btn" (click)="closeRefundModal()">Hủy</button>
+            <button type="button" class="primary-btn" (click)="proceedRefundConfirm()">
+              Tiếp tục xác nhận
+            </button>
+          </div>
+        } @else {
+          <div class="confirm-warning-box" role="alert">
+            <p class="confirm-title">Xác nhận hoàn tiền?</p>
+            <p class="confirm-text">
+              Hoàn <strong>{{ formatVnd(refundAmount) }}</strong> cho đơn
+              <strong>{{ pay.order_code }}</strong> với lý do: "{{ refundReason.trim() }}".
+            </p>
+          </div>
+
+          <div class="modal-footer">
+            <button
+              type="button"
+              class="ghost-btn"
+              [disabled]="isProcessingRefund()"
+              (click)="backRefundEdit()"
+            >
+              Quay lại sửa
+            </button>
+            <button
+              type="button"
+              class="danger-btn"
+              [disabled]="isProcessingRefund()"
+              (click)="submitRefund()"
+            >
+              {{ isProcessingRefund() ? 'Đang hoàn tiền...' : 'Xác nhận hoàn tiền' }}
+            </button>
+          </div>
+        }
+      </div>
+    </div>
+  </div>
+}

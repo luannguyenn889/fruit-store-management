@@ -1,0 +1,239 @@
+/**
+ * Module: core/services/order.service.ts
+ * Nhiệm vụ: Lớp Data-Access giao tiếp với Order Service (:8004) thông qua API Gateway
+ *           (`${environment.apiBaseUrl}/orders`).
+ *           Hỗ trợ tra cứu/tạo khách hàng, tạo đơn POS (kèm Idempotency-Key),
+ *           lọc/phân trang đơn hàng, xem chi tiết, lịch sử trạng thái, chuyển trạng thái và hủy đơn.
+ */
+
+import { Injectable } from '@angular/core';
+import { HttpClient, HttpParams } from '@angular/common/http';
+import { Observable } from 'rxjs';
+import { AuthService } from './auth.service';
+import { environment } from '../../../environments/environment';
+
+export type OrderChannel = 'POS' | 'ONLINE';
+export type OrderStatus =
+  | 'PENDING_PAYMENT'
+  | 'PAID'
+  | 'PROCESSING'
+  | 'SHIPPING'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'EXPIRED';
+export type OrderPaymentStatus = 'UNPAID' | 'PAID' | 'FAILED' | 'REFUNDED';
+
+export interface Customer {
+  id: string;
+  user_id?: string | null;
+  full_name: string;
+  phone?: string | null;
+  email?: string | null;
+  loyalty_points: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerCreatePayload {
+  full_name: string;
+  phone?: string;
+  email?: string;
+}
+
+export interface CustomerListResponse {
+  items: Customer[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+export interface OrderItem {
+  id: string;
+  order_id: string;
+  product_id: string;
+  product_sku_snapshot: string;
+  product_name_snapshot: string;
+  unit_snapshot: string;
+  quantity: string;
+  unit_price_snapshot: string;
+  line_total: string;
+}
+
+export interface OrderStatusHistory {
+  id: string;
+  order_id: string;
+  old_status?: string | null;
+  new_status: string;
+  note?: string | null;
+  changed_by_user_id?: string | null;
+  changed_at: string;
+}
+
+export interface Order {
+  id: string;
+  order_code: string;
+  customer_id?: string | null;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  channel: OrderChannel | string;
+  status: OrderStatus | string;
+  payment_status: OrderPaymentStatus | string;
+  subtotal: string;
+  discount_amount: string;
+  shipping_fee: string;
+  total_amount: string;
+  shipping_address_snapshot?: string | null;
+  note?: string | null;
+  idempotency_key: string;
+  created_by_staff_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  items?: OrderItem[];
+  status_history?: OrderStatusHistory[];
+}
+
+export interface OrderListResponse {
+  items: Order[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+export interface OrderItemCreatePayload {
+  product_id: string;
+  quantity: string;
+}
+
+export interface PosOrderCreatePayload {
+  customer_id?: string | null;
+  channel?: OrderChannel;
+  discount_amount?: string;
+  note?: string;
+  idempotency_key: string;
+  items: OrderItemCreatePayload[];
+}
+
+export interface OrderFilterParams {
+  channel?: string;
+  status?: string;
+  from_date?: string;
+  to_date?: string;
+  q?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface OrderStatusUpdatePayload {
+  status: OrderStatus;
+  note: string;
+}
+
+export interface OrderCancelPayload {
+  reason: string;
+}
+
+@Injectable({
+  providedIn: 'root'
+})
+export class OrderService {
+  private readonly apiUrl = `${environment.apiBaseUrl}/orders`;
+  private readonly customersUrl = `${environment.apiBaseUrl}/customers`;
+
+  constructor(private http: HttpClient, private authService: AuthService) {}
+
+  // ===========================================================================
+  // KHÁCH HÀNG (CUSTOMERS - FR-D04)
+  // ===========================================================================
+  searchCustomers(search = '', page = 1, limit = 20): Observable<CustomerListResponse> {
+    let params = new HttpParams()
+      .set('page', String(page))
+      .set('limit', String(limit));
+    if (search.trim()) {
+      params = params.set('search', search.trim());
+    }
+    return this.http.get<CustomerListResponse>(this.customersUrl, {
+      headers: this.authService.getAuthHeaders(),
+      params
+    });
+  }
+
+  createCustomer(payload: CustomerCreatePayload): Observable<Customer> {
+    return this.http.post<Customer>(this.customersUrl, payload, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+
+  // ===========================================================================
+  // ĐƠN HÀNG (ORDERS - FR-D01..D11)
+  // ===========================================================================
+  createPosOrder(
+    payload: PosOrderCreatePayload,
+    idempotencyKey: string
+  ): Observable<Order> {
+    const headers = this.authService
+      .getAuthHeaders()
+      .set('Idempotency-Key', idempotencyKey);
+
+    return this.http.post<Order>(
+      this.apiUrl,
+      { ...payload, channel: payload.channel ?? 'POS', idempotency_key: idempotencyKey },
+      { headers }
+    );
+  }
+
+  getOrders(filters: OrderFilterParams = {}): Observable<OrderListResponse> {
+    let params = new HttpParams()
+      .set('page', String(filters.page ?? 1))
+      .set('limit', String(filters.limit ?? 20));
+
+    if (filters.channel) {
+      params = params.set('channel', filters.channel);
+    }
+    if (filters.status) {
+      params = params.set('status', filters.status);
+    }
+    if (filters.from_date) {
+      params = params.set('from_date', filters.from_date);
+    }
+    if (filters.to_date) {
+      params = params.set('to_date', filters.to_date);
+    }
+    if (filters.q && filters.q.trim()) {
+      params = params.set('search', filters.q.trim());
+    }
+
+    return this.http.get<OrderListResponse>(this.apiUrl, {
+      headers: this.authService.getAuthHeaders(),
+      params
+    });
+  }
+
+  getOrderById(orderId: string): Observable<Order> {
+    return this.http.get<Order>(`${this.apiUrl}/${orderId}`, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+
+  getOrderHistory(orderId: string): Observable<OrderStatusHistory[]> {
+    return this.http.get<OrderStatusHistory[]>(`${this.apiUrl}/${orderId}/history`, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+
+  updateOrderStatus(
+    orderId: string,
+    payload: OrderStatusUpdatePayload
+  ): Observable<Order> {
+    return this.http.patch<Order>(`${this.apiUrl}/${orderId}/status`, payload, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+
+  cancelOrder(orderId: string, payload: OrderCancelPayload): Observable<Order> {
+    return this.http.post<Order>(`${this.apiUrl}/${orderId}/cancel`, payload, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+}
