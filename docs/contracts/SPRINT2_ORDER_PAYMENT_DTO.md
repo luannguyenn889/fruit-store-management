@@ -313,6 +313,7 @@ Payment Service gọi khi giao dịch thanh toán chuyển sang `FAILED`.
   "paid_at": null,
   "created_at": "2026-12-10T08:00:10Z",
   "updated_at": "2026-12-10T08:00:10Z",
+  "qr_url": "https://img.vietqr.io/image/VCB-1029384756-compact2.png?amount=162500&addInfo=ORD-20261210-0001",
   "qr_content": "FRUITSTORE|ORD-20261210-0001|162500.00",
   "refunds": [],
   "events": [
