@@ -25,10 +25,11 @@ from app.core.config import settings
 
 app = FastAPI(
     title=settings.SERVICE_NAME,
-    version="1.3.0",
+    version="1.4.0",
     description=(
         "Cổng API Gateway trung tâm của hệ thống FruitStore SOA. "
-        "Xác thực JWT, chống giả mạo header và định tuyến tới Auth Service (:8001) & Catalog Service (:8002)."
+        "Xác thực JWT, chống giả mạo header và định tuyến tới Auth (:8001), Catalog (:8002), "
+        "Inventory (:8003), Order (:8004), Payment (:8005) & Chatbot (:8007)."
     ),
     docs_url="/docs",
     redoc_url="/redoc",
@@ -125,6 +126,12 @@ def is_public_route(method: str, path: str) -> bool:
     ):
         return True
     if upper_method == "GET" and normalized_path == "/api/v1/inventory/health":
+        return True
+    if upper_method == "GET" and normalized_path == "/api/v1/orders/health":
+        return True
+    if upper_method == "GET" and normalized_path == "/api/v1/payments/health":
+        return True
+    if upper_method == "POST" and normalized_path == "/api/v1/payments/callback":
         return True
     if upper_method == "GET" and normalized_path == "/api/v1/chatbot/health":
         return True
@@ -232,7 +239,9 @@ async def forward_request(
     upper_method = request.method.upper()
 
     # Chặn các route nội bộ service-to-service không cho client bên ngoài gọi qua Gateway
-    if normalized_path.startswith("/api/v1/auth/internal"):
+    if normalized_path.startswith(
+        ("/api/v1/auth/internal", "/api/v1/orders/internal", "/api/v1/payments/internal")
+    ):
         blocked = JSONResponse(
             status_code=403,
             content={
@@ -338,7 +347,7 @@ async def forward_request(
     response_headers = {
         k: v
         for k, v in upstream_resp.headers.items()
-        if k.lower() not in HOP_BY_HOP_HEADERS
+        if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() != "x-request-id"
     }
     response_headers["X-Request-ID"] = request_id
 
@@ -370,6 +379,9 @@ async def gateway_health(request: Request) -> JSONResponse:
                 "auth_service": settings.AUTH_SERVICE_URL,
                 "catalog_service": settings.CATALOG_SERVICE_URL,
                 "inventory_service": settings.INVENTORY_SERVICE_URL,
+                "order_service": settings.ORDER_SERVICE_URL,
+                "payment_service": settings.PAYMENT_SERVICE_URL,
+                "chatbot_service": settings.CHATBOT_SERVICE_URL,
             },
         },
     )
@@ -419,6 +431,69 @@ async def proxy_inventory(path: str, request: Request) -> Response:  # noqa: ARG
         request=request,
         upstream_base_url=settings.INVENTORY_SERVICE_URL,
         service_label="inventory-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/orders",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Order Proxy"],
+    summary="Chuyển tiếp yêu cầu danh sách/tạo đơn hàng sang Order Service (:8004)",
+)
+@app.api_route(
+    "/api/v1/orders/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Order Proxy"],
+    summary="Chuyển tiếp các yêu cầu đơn hàng sang Order Service (:8004)",
+)
+async def proxy_orders(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/orders` và `/api/v1/orders/*` sang `order-service`."""
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.ORDER_SERVICE_URL,
+        service_label="order-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/customers",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Customer Proxy"],
+    summary="Chuyển tiếp yêu cầu danh sách/tạo khách hàng sang Order Service (:8004)",
+)
+@app.api_route(
+    "/api/v1/customers/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Customer Proxy"],
+    summary="Chuyển tiếp các yêu cầu khách hàng sang Order Service (:8004)",
+)
+async def proxy_customers(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/customers` và `/api/v1/customers/*` sang `order-service`."""
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.ORDER_SERVICE_URL,
+        service_label="order-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/payments",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Payment Proxy"],
+    summary="Chuyển tiếp yêu cầu danh sách/tạo giao dịch thanh toán sang Payment Service (:8005)",
+)
+@app.api_route(
+    "/api/v1/payments/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Payment Proxy"],
+    summary="Chuyển tiếp các yêu cầu thanh toán & hoàn tiền sang Payment Service (:8005)",
+)
+async def proxy_payments(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/payments` và `/api/v1/payments/*` sang `payment-service`."""
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.PAYMENT_SERVICE_URL,
+        service_label="payment-service",
     )
 
 

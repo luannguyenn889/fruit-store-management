@@ -30,6 +30,8 @@ class GatewaySettings(BaseSettings):
     AUTH_SERVICE_URL: str = "http://localhost:8001"
     CATALOG_SERVICE_URL: str = "http://localhost:8002"
     INVENTORY_SERVICE_URL: str = "http://localhost:8003"
+    ORDER_SERVICE_URL: str = "http://localhost:8004"
+    PAYMENT_SERVICE_URL: str = "http://localhost:8005"
     CHATBOT_SERVICE_URL: str = "http://localhost:8007"
 
     # Cấu hình CORS cho Angular Frontend
