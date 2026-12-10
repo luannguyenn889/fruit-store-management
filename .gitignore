@@ -65,8 +65,8 @@ cypress/results/
 cypress.env.json
 
 # --- Local Storage / Uploaded Media & DB Volumes ---
-storage/products/*
-!storage/products/.gitkeep
+**/storage/products/*
+!**/storage/products/.gitkeep
 postgres_data/
 pgdata/
 *.db
