@@ -1,0 +1,515 @@
+<!-- ==========================================================================
+     MODULE: features/pos/pos.component.html
+     NHIỆM VỤ: Giao diện Bán hàng tại quầy POS (`/pos`), thanh toán CASH/BANK_QR/mock,
+               Short Polling QR và in hóa đơn khổ K80 (`@media print`).
+     ========================================================================== -->
+
+<app-admin-layout sectionTitle="Bán hàng & Thu ngân" pageTitle="Bán hàng tại quầy POS">
+  <div class="pos-shell">
+    <!-- CỘT TRÁI: DANH SÁCH SẢN PHẨM TỪ CATALOG -->
+    <section class="pos-catalog-pane">
+      <div class="catalog-toolbar">
+        <input
+          type="text"
+          [ngModel]="searchQuery()"
+          (ngModelChange)="searchQuery.set($event)"
+          placeholder="Tìm theo tên trái cây hoặc mã SKU..."
+          class="text-input search-input"
+        />
+        <select
+          [ngModel]="selectedCategoryId()"
+          (ngModelChange)="selectedCategoryId.set($event)"
+          class="select-input cat-select"
+        >
+          <option value="">Tất cả danh mục</option>
+          @for (cat of categories(); track cat.id) {
+            <option [value]="cat.id">{{ cat.name }}</option>
+          }
+        </select>
+      </div>
+
+      @if (isLoadingProducts()) {
+        <app-skeleton-loader variant="table" [rows]="6" [columns]="4"></app-skeleton-loader>
+      }
+
+      @if (!isLoadingProducts() && productsError()) {
+        <div class="state-box error-state-box" role="alert">
+          <p class="state-title">Chưa tải được danh sách sản phẩm</p>
+          <p class="state-desc">{{ productsError() }}</p>
+          <button type="button" class="primary-btn" (click)="loadCatalogData()">
+            Thử tải lại
+          </button>
+        </div>
+      }
+
+      @if (!isLoadingProducts() && !productsError() && filteredProducts().length === 0) {
+        <div class="state-box">
+          <p class="state-title">Không có sản phẩm phù hợp</p>
+          <p class="state-desc">Hãy thử đổi từ khóa tìm kiếm hoặc chọn danh mục khác.</p>
+        </div>
+      }
+
+      @if (!isLoadingProducts() && !productsError() && filteredProducts().length > 0) {
+        <div class="product-grid">
+          @for (prod of filteredProducts(); track prod.id) {
+            <button
+              type="button"
+              class="product-card"
+              (click)="addToCart(prod)"
+            >
+              <div class="prod-top">
+                <span class="sku-badge">{{ prod.sku }}</span>
+                @if (getAvailableStock(prod.id) !== null) {
+                  <span
+                    class="stock-pill"
+                    [class.stock-out]="getAvailableStock(prod.id)! <= 0"
+                  >
+                    Tồn: {{ formatQty(getAvailableStock(prod.id)) }} {{ prod.unit }}
+                  </span>
+                }
+              </div>
+              <div class="prod-name">{{ prod.name }}</div>
+              <div class="prod-bottom">
+                <span class="prod-price">{{ formatVnd(prod.price) }}</span>
+                <span class="prod-unit">/{{ prod.unit }}</span>
+              </div>
+            </button>
+          }
+        </div>
+      }
+    </section>
+
+    <!-- CỘT PHẢI: GIỎ HÀNG & THANH TOÁN POS -->
+    <aside class="pos-cart-pane">
+      <!-- KHÁCH HÀNG -->
+      <div class="customer-card">
+        <div class="customer-card-header">
+          <span class="section-label">Khách hàng</span>
+          <button
+            type="button"
+            class="link-btn"
+            (click)="openCreateCustomerModal()"
+          >
+            + Tạo khách mới
+          </button>
+        </div>
+
+        @if (selectedCustomer(); as cust) {
+          <div class="selected-customer-pill">
+            <div>
+              <div class="cust-name">{{ cust.full_name }}</div>
+              <div class="cust-sub">
+                {{ cust.phone || 'Chưa có SĐT' }} • {{ cust.loyalty_points }} điểm
+              </div>
+            </div>
+            <button type="button" class="ghost-btn compact-btn" (click)="clearCustomer()">
+              Đổi
+            </button>
+          </div>
+        } @else {
+          <div class="customer-search-row">
+            <input
+              type="text"
+              [(ngModel)]="customerSearchQuery"
+              (keyup.enter)="searchCustomers()"
+              placeholder="Nhập SĐT hoặc tên khách (để trống = vãng lai)"
+              class="text-input"
+            />
+            <button
+              type="button"
+              class="secondary-btn compact-btn"
+              [disabled]="isSearchingCustomers()"
+              (click)="searchCustomers()"
+            >
+              Tìm
+            </button>
+          </div>
+
+          @if (customerResults().length > 0) {
+            <div class="customer-dropdown">
+              @for (c of customerResults(); track c.id) {
+                <button
+                  type="button"
+                  class="customer-option"
+                  (click)="selectCustomer(c)"
+                >
+                  <span class="cust-name">{{ c.full_name }}</span>
+                  <span class="cust-sub">{{ c.phone || c.email || '—' }}</span>
+                </button>
+              }
+            </div>
+          }
+        }
+      </div>
+
+      <!-- GIỎ HÀNG -->
+      <div class="cart-card">
+        <div class="cart-header">
+          <h2 class="cart-title">Đơn tại quầy ({{ cart().length }} món)</h2>
+          @if (cart().length > 0) {
+            <button type="button" class="link-btn danger-link" (click)="clearCart()">
+              Xóa giỏ
+            </button>
+          }
+        </div>
+
+        @if (stockErrorMessage()) {
+          <div class="stock-error-banner" role="alert">
+            <strong>Lỗi tồn kho / tạo đơn:</strong> {{ stockErrorMessage() }}
+          </div>
+        }
+
+        @if (cart().length === 0) {
+          <div class="empty-cart-box">
+            Chọn trái cây bên trái để thêm vào đơn POS. Hỗ trợ nhập khối lượng lẻ theo gram (VD: 0.250 kg).
+          </div>
+        } @else {
+          <div class="cart-items-list">
+            @for (item of cart(); track item.product.id) {
+              <div class="cart-item-row">
+                <div class="cart-item-info">
+                  <div class="cart-item-name">{{ item.product.name }}</div>
+                  <div class="cart-item-price">
+                    {{ formatVnd(item.product.price) }} / {{ item.product.unit }}
+                  </div>
+                </div>
+
+                <div class="cart-item-controls">
+                  <input
+                    type="number"
+                    min="0.001"
+                    step="0.001"
+                    [ngModel]="item.quantity"
+                    (ngModelChange)="updateItemQuantity(item.product.id, $event)"
+                    aria-label="Số lượng"
+                    class="qty-input"
+                  />
+                  <div class="line-total">{{ formatVnd(getLineTotal(item)) }}</div>
+                  <button
+                    type="button"
+                    class="remove-item-btn"
+                    title="Xóa dòng"
+                    (click)="removeFromCart(item.product.id)"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            }
+          </div>
+        }
+
+        <!-- TỔNG TIỀN & THANH TOÁN -->
+        <div class="checkout-summary">
+          <div class="summary-row">
+            <span>Tạm tính</span>
+            <strong>{{ formatVnd(subtotal()) }}</strong>
+          </div>
+
+          <div class="summary-row input-row">
+            <label for="pos-discount-input">Giảm giá (đ)</label>
+            <input
+              id="pos-discount-input"
+              type="number"
+              min="0"
+              step="1000"
+              [ngModel]="discountAmount()"
+              (ngModelChange)="discountAmount.set(+$event || 0)"
+              class="text-input small-num-input"
+            />
+          </div>
+
+          <div class="summary-row grand-total-row">
+            <span>Khách cần trả</span>
+            <strong>{{ formatVnd(grandTotal()) }}</strong>
+          </div>
+
+          <div class="form-group">
+            <label for="pos-payment-method" class="field-label">Phương thức thanh toán</label>
+            <select
+              id="pos-payment-method"
+              [ngModel]="paymentMethod()"
+              (ngModelChange)="paymentMethod.set($event)"
+              class="select-input"
+            >
+              <option value="CASH">Tiền mặt tại quầy (CASH)</option>
+              <option value="BANK_QR">Chuyển khoản VietQR (BANK_QR)</option>
+              <option value="VNPAY_MOCK">VNPay (Mô phỏng)</option>
+              <option value="MOMO_MOCK">MoMo (Mô phỏng)</option>
+            </select>
+          </div>
+
+          @if (paymentMethod() === 'CASH') {
+            <div class="cash-box">
+              <div class="summary-row input-row">
+                <label for="pos-cash-input">Tiền khách đưa</label>
+                <input
+                  id="pos-cash-input"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  [ngModel]="customerCashInput()"
+                  (ngModelChange)="customerCashInput.set(+$event || 0)"
+                  class="text-input small-num-input"
+                />
+              </div>
+              <div class="cash-presets">
+                <button type="button" class="preset-btn" (click)="setExactCash()">Đủ tiền</button>
+                <button type="button" class="preset-btn" (click)="addCashPreset(50000)">+50k</button>
+                <button type="button" class="preset-btn" (click)="addCashPreset(100000)">+100k</button>
+                <button type="button" class="preset-btn" (click)="addCashPreset(200000)">+200k</button>
+                <button type="button" class="preset-btn" (click)="addCashPreset(500000)">+500k</button>
+              </div>
+              <div class="summary-row change-row">
+                <span>Tiền thừa trả khách</span>
+                <strong>{{ formatVnd(changeDue()) }}</strong>
+              </div>
+            </div>
+          }
+
+          <div class="form-group">
+            <label for="pos-note-input" class="field-label">Ghi chú đơn hàng</label>
+            <input
+              id="pos-note-input"
+              type="text"
+              [ngModel]="orderNote()"
+              (ngModelChange)="orderNote.set($event)"
+              placeholder="Ví dụ: Đóng hộp quà, chọn quả chín vừa..."
+              class="text-input"
+            />
+          </div>
+
+          <button
+            type="button"
+            class="primary-btn checkout-btn"
+            [disabled]="cart().length === 0 || isSubmittingOrder()"
+            (click)="submitCheckout()"
+          >
+            {{
+              isSubmittingOrder()
+                ? 'Đang tạo đơn & thanh toán...'
+                : 'Thanh toán & Xuất hóa đơn'
+            }}
+          </button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</app-admin-layout>
+
+<!-- =========================================================================
+     MODAL 1: TẠO NHANH KHÁCH HÀNG MỚI
+     ========================================================================= -->
+@if (showCustomerModal()) {
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cust-modal-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="cust-modal-title" class="modal-title">Thêm khách hàng mới</h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeCustomerModal()">
+          ✕
+        </button>
+      </div>
+
+      <form (ngSubmit)="submitCreateCustomer()" class="modal-body">
+        <div class="form-group">
+          <label for="new-cust-name" class="field-label">
+            Họ và tên <span class="required-mark">*</span>
+          </label>
+          <input
+            id="new-cust-name"
+            type="text"
+            name="newCustomerName"
+            [(ngModel)]="newCustomerName"
+            placeholder="Ví dụ: Nguyễn Văn An"
+            class="text-input"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="new-cust-phone" class="field-label">Số điện thoại</label>
+          <input
+            id="new-cust-phone"
+            type="text"
+            name="newCustomerPhone"
+            [(ngModel)]="newCustomerPhone"
+            placeholder="Ví dụ: 0901234567"
+            class="text-input"
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="new-cust-email" class="field-label">Email</label>
+          <input
+            id="new-cust-email"
+            type="email"
+            name="newCustomerEmail"
+            [(ngModel)]="newCustomerEmail"
+            placeholder="khachhang@email.com"
+            class="text-input"
+          />
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="ghost-btn" (click)="closeCustomerModal()">Hủy</button>
+          <button type="submit" class="primary-btn" [disabled]="isSavingCustomer()">
+            {{ isSavingCustomer() ? 'Đang lưu...' : 'Lưu khách hàng' }}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+}
+
+<!-- =========================================================================
+     MODAL 2: CHỜ THANH TOÁN QR / CỔNG MÔ PHỎNG (SHORT POLLING 2.5s)
+     ========================================================================= -->
+@if (showPaymentModal() && activeOrder(); as order) {
+  @if (activePayment(); as payment) {
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h3 id="qr-modal-title" class="modal-title">
+            Thanh toán đơn {{ order.order_code }}
+          </h3>
+          <button type="button" class="modal-close" aria-label="Đóng" (click)="closePaymentModal()">
+            ✕
+          </button>
+        </div>
+
+        <div class="modal-body qr-modal-body">
+          <div class="qr-amount-text">{{ formatVnd(payment.amount) }}</div>
+          <div class="qr-status-pill">
+            Đang chờ xác nhận thanh toán ({{ formatMethodLabel(payment.method) }})...
+          </div>
+
+          @if (payment.method === 'BANK_QR') {
+            <img
+              [src]="getQrImageUrl(payment, order)"
+              [alt]="'Mã VietQR thanh toán đơn ' + order.order_code"
+              class="qr-image"
+            />
+            <p class="qr-hint">
+              Quét mã bằng ứng dụng ngân hàng (nội dung chuyển khoản: <strong>{{ order.order_code }}</strong>).
+              Hệ thống tự động kiểm tra trạng thái mỗi 2.5 giây.
+            </p>
+          } @else {
+            <div class="mock-gateway-box">
+              <p>Đang chờ phản hồi từ cổng {{ formatMethodLabel(payment.method) }}.</p>
+              <p class="cust-sub">Mã giao dịch: {{ payment.id }}</p>
+            </div>
+          }
+
+          <div class="mock-actions-row">
+            <button
+              type="button"
+              class="primary-btn"
+              [disabled]="isSimulatingCallback()"
+              (click)="simulateGatewayCallback('SUCCEEDED')"
+            >
+              Giả lập thanh toán thành công
+            </button>
+            <button
+              type="button"
+              class="danger-btn"
+              [disabled]="isSimulatingCallback()"
+              (click)="simulateGatewayCallback('FAILED')"
+            >
+              Giả lập thất bại
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  }
+}
+
+<!-- =========================================================================
+     MODAL 3: HÓA ĐƠN BÁN LẺ KHỔ K80 (80mm) + WINDOW.PRINT()
+     ========================================================================= -->
+@if (showReceiptModal() && receiptOrder(); as order) {
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
+    <div class="modal-panel receipt-modal-panel">
+      <div class="modal-header no-print">
+        <h3 id="receipt-modal-title" class="modal-title">Hóa đơn bán lẻ POS (Khổ K80)</h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeReceiptModal()">
+          ✕
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="receipt-print-area" id="pos-receipt-k80">
+          <div class="receipt-header">
+            <div class="receipt-brand">FRESH ORCHARD</div>
+            <div class="receipt-sub">Cửa hàng Trái cây Tươi</div>
+            <div class="receipt-divider">--------------------------------</div>
+            <div class="receipt-title">HÓA ĐƠN BÁN HÀNG</div>
+          </div>
+
+          <div class="receipt-meta">
+            <div><span>Mã đơn:</span> <strong>{{ order.order_code }}</strong></div>
+            <div><span>Ngày giờ:</span> <span>{{ order.created_at | date: 'dd/MM/yyyy HH:mm' }}</span></div>
+            <div>
+              <span>Khách hàng:</span>
+              <span>{{ order.customer_name || selectedCustomer()?.full_name || 'Khách vãng lai' }}</span>
+            </div>
+            @if (receiptPayment(); as pay) {
+              <div><span>Thanh toán:</span> <span>{{ formatMethodLabel(pay.method) }}</span></div>
+            }
+          </div>
+
+          <div class="receipt-divider">--------------------------------</div>
+
+          <table class="receipt-table">
+            <thead>
+              <tr>
+                <th>Mặt hàng</th>
+                <th class="text-right">SL</th>
+                <th class="text-right">Thành tiền</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (item of order.items || []; track item.id) {
+                <tr>
+                  <td>
+                    <div>{{ item.product_name_snapshot }}</div>
+                    <div class="receipt-item-sub">{{ formatVnd(item.unit_price_snapshot) }}/{{ item.unit_snapshot }}</div>
+                  </td>
+                  <td class="text-right">{{ formatQty(item.quantity) }}</td>
+                  <td class="text-right">{{ formatVnd(item.line_total) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+
+          <div class="receipt-divider">--------------------------------</div>
+
+          <div class="receipt-totals">
+            <div><span>Tạm tính:</span> <span>{{ formatVnd(order.subtotal) }}</span></div>
+            @if (+order.discount_amount > 0) {
+              <div><span>Giảm giá:</span> <span>-{{ formatVnd(order.discount_amount) }}</span></div>
+            }
+            <div class="receipt-grand">
+              <span>TỔNG CỘNG:</span> <strong>{{ formatVnd(order.total_amount) }}</strong>
+            </div>
+            @if (receiptPayment()?.method === 'CASH') {
+              <div><span>Tiền khách đưa:</span> <span>{{ formatVnd(receiptCashGiven()) }}</span></div>
+              <div><span>Tiền thừa:</span> <span>{{ formatVnd(receiptChangeDue()) }}</span></div>
+            }
+          </div>
+
+          <div class="receipt-footer">
+            Cảm ơn Quý khách và hẹn gặp lại!
+          </div>
+        </div>
+
+        <div class="modal-footer no-print">
+          <button type="button" class="ghost-btn" (click)="closeReceiptModal()">Đóng</button>
+          <button type="button" class="primary-btn" (click)="printReceipt()">
+            In hóa đơn (K80)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+}

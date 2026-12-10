@@ -1,0 +1,598 @@
+/**
+ * Module: features/pos/pos.component.ts
+ * Nhiệm vụ: Màn hình Bán hàng tại quầy POS (`/pos`).
+ *           - Chọn sản phẩm từ CatalogService, hiển thị tồn khả dụng từ InventoryService.
+ *           - Quản lý giỏ hàng bằng Angular Signals (`signal`, `computed`) hỗ trợ kg thập phân (0.250 kg).
+ *           - Tra cứu / tạo nhanh khách hàng hoặc bán khách vãng lai.
+ *           - Thanh toán CASH / BANK_QR (VietQR động + Short Polling 2.5s) / VNPAY_MOCK / MOMO_MOCK
+ *             kèm Idempotency-Key, hiển thị lỗi thiếu tồn (INSUFFICIENT_STOCK),
+ *             và in hóa đơn khổ K80 (80mm) bằng `@media print` + `window.print()`.
+ */
+
+import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
+import { AuthService } from '../../core/services/auth.service';
+import { CatalogService, Category, Product } from '../../core/services/catalog.service';
+import { InventoryService } from '../../core/services/inventory.service';
+import { Customer, Order, OrderService } from '../../core/services/order.service';
+import {
+  Payment,
+  PaymentMethod,
+  PaymentService
+} from '../../core/services/payment.service';
+import { ToastService } from '../../core/services/toast.service';
+import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
+
+export interface PosCartItem {
+  product: Product;
+  quantity: number;
+}
+
+@Component({
+  selector: 'app-pos',
+  standalone: true,
+  imports: [CommonModule, FormsModule, AdminLayoutComponent, SkeletonLoaderComponent],
+  templateUrl: './pos.component.html',
+  styleUrls: ['./pos.component.css']
+})
+export class PosComponent implements OnInit, OnDestroy {
+  // Danh mục & Sản phẩm từ CatalogService
+  categories = signal<Category[]>([]);
+  products = signal<Product[]>([]);
+  stockMap = signal<Map<string, number>>(new Map());
+  isLoadingProducts = signal(false);
+  productsError = signal('');
+
+  searchQuery = signal('');
+  selectedCategoryId = signal('');
+
+  filteredProducts = computed(() => {
+    const q = this.searchQuery().trim().toLowerCase();
+    const catId = this.selectedCategoryId();
+    return this.products().filter(p => {
+      if (catId && p.category_id !== catId) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  // Giỏ hàng POS bằng Angular Signals
+  cart = signal<PosCartItem[]>([]);
+  discountAmount = signal(0);
+  orderNote = signal('');
+  paymentMethod = signal<PaymentMethod>('CASH');
+  customerCashInput = signal<number>(0);
+
+  subtotal = computed(() =>
+    this.cart().reduce(
+      (sum, item) => sum + Math.round(item.quantity * Number(item.product.price)),
+      0
+    )
+  );
+
+  grandTotal = computed(() =>
+    Math.max(0, this.subtotal() - Math.max(0, this.discountAmount() || 0))
+  );
+
+  changeDue = computed(() =>
+    Math.max(0, (this.customerCashInput() || 0) - this.grandTotal())
+  );
+
+  // Khách hàng (tra cứu / tạo mới / khách vãng lai)
+  customerSearchQuery = '';
+  customerResults = signal<Customer[]>([]);
+  selectedCustomer = signal<Customer | null>(null);
+  isSearchingCustomers = signal(false);
+
+  showCustomerModal = signal(false);
+  newCustomerName = '';
+  newCustomerPhone = '';
+  newCustomerEmail = '';
+  isSavingCustomer = signal(false);
+
+  // Trạng thái thanh toán & Idempotency
+  isSubmittingOrder = signal(false);
+  stockErrorMessage = signal('');
+  private currentIdempotencyKey: string | null = null;
+
+  // Modal QR / Mock Gateway & Short Polling
+  showPaymentModal = signal(false);
+  activeOrder = signal<Order | null>(null);
+  activePayment = signal<Payment | null>(null);
+  isSimulatingCallback = signal(false);
+  private pollingTimer: ReturnType<typeof setInterval> | null = null;
+
+  // Modal In hóa đơn khổ K80
+  showReceiptModal = signal(false);
+  receiptOrder = signal<Order | null>(null);
+  receiptPayment = signal<Payment | null>(null);
+  receiptCashGiven = signal(0);
+  receiptChangeDue = signal(0);
+
+  constructor(
+    public authService: AuthService,
+    private catalogService: CatalogService,
+    private inventoryService: InventoryService,
+    private orderService: OrderService,
+    private paymentService: PaymentService,
+    private toastService: ToastService
+  ) {}
+
+  ngOnInit(): void {
+    this.loadCatalogData();
+    this.loadStockSummary();
+  }
+
+  ngOnDestroy(): void {
+    this.stopPolling();
+  }
+
+  loadCatalogData(): void {
+    this.isLoadingProducts.set(true);
+    this.productsError.set('');
+
+    this.catalogService.getCategories().subscribe({
+      next: cats => this.categories.set(cats.filter(c => c.is_active)),
+      error: () => {}
+    });
+
+    this.catalogService.getProducts({ page: 1, size: 100, status: 'ACTIVE' }).subscribe({
+      next: res => {
+        this.products.set(res.items);
+        this.isLoadingProducts.set(false);
+      },
+      error: err => {
+        this.productsError.set(
+          err?.error?.message || err?.error?.detail || 'Không thể tải danh sách sản phẩm.'
+        );
+        this.isLoadingProducts.set(false);
+      }
+    });
+  }
+
+  loadStockSummary(): void {
+    this.inventoryService.getStockSummary().subscribe({
+      next: res => {
+        const map = new Map<string, number>();
+        for (const item of res.products) {
+          map.set(item.product_id, Number(item.available_quantity));
+        }
+        this.stockMap.set(map);
+      },
+      error: () => {}
+    });
+  }
+
+  getAvailableStock(productId: string): number | null {
+    const map = this.stockMap();
+    return map.has(productId) ? (map.get(productId) ?? 0) : null;
+  }
+
+  // ===========================================================================
+  // QUẢN LÝ GIỎ HÀNG POS (SIGNALS & COMPUTED)
+  // ===========================================================================
+  addToCart(product: Product): void {
+    this.stockErrorMessage.set('');
+    this.resetIdempotencyKey();
+
+    const stepQty = product.unit === 'kg' ? 0.5 : 1;
+    this.cart.update(items => {
+      const idx = items.findIndex(i => i.product.id === product.id);
+      if (idx >= 0) {
+        const updated = [...items];
+        updated[idx] = {
+          ...updated[idx],
+          quantity: this.roundQty(updated[idx].quantity + stepQty)
+        };
+        return updated;
+      }
+      return [...items, { product, quantity: product.unit === 'kg' ? 1 : 1 }];
+    });
+  }
+
+  updateItemQuantity(productId: string, rawValue: string | number): void {
+    this.stockErrorMessage.set('');
+    this.resetIdempotencyKey();
+
+    const qty = Number(rawValue);
+    if (Number.isNaN(qty) || qty <= 0) return;
+
+    this.cart.update(items =>
+      items.map(item =>
+        item.product.id === productId
+          ? { ...item, quantity: this.roundQty(qty) }
+          : item
+      )
+    );
+  }
+
+  removeFromCart(productId: string): void {
+    this.stockErrorMessage.set('');
+    this.resetIdempotencyKey();
+    this.cart.update(items => items.filter(i => i.product.id !== productId));
+  }
+
+  clearCart(): void {
+    this.cart.set([]);
+    this.discountAmount.set(0);
+    this.orderNote.set('');
+    this.customerCashInput.set(0);
+    this.stockErrorMessage.set('');
+    this.resetIdempotencyKey();
+  }
+
+  getLineTotal(item: PosCartItem): number {
+    return Math.round(item.quantity * Number(item.product.price));
+  }
+
+  setExactCash(): void {
+    this.customerCashInput.set(this.grandTotal());
+  }
+
+  addCashPreset(amount: number): void {
+    this.customerCashInput.update(v => (v || 0) + amount);
+  }
+
+  // ===========================================================================
+  // TRA CỨU & TẠO NHANH KHÁCH HÀNG
+  // ===========================================================================
+  searchCustomers(): void {
+    const q = this.customerSearchQuery.trim();
+    if (!q) {
+      this.customerResults.set([]);
+      return;
+    }
+
+    this.isSearchingCustomers.set(true);
+    this.orderService.searchCustomers(q, 1, 10).subscribe({
+      next: res => {
+        this.customerResults.set(res.items);
+        this.isSearchingCustomers.set(false);
+      },
+      error: err => {
+        this.isSearchingCustomers.set(false);
+        this.toastService.error(this.extractError(err, 'Không thể tìm kiếm khách hàng.'));
+      }
+    });
+  }
+
+  selectCustomer(customer: Customer): void {
+    this.selectedCustomer.set(customer);
+    this.customerResults.set([]);
+    this.customerSearchQuery = '';
+  }
+
+  clearCustomer(): void {
+    this.selectedCustomer.set(null);
+  }
+
+  openCreateCustomerModal(): void {
+    this.newCustomerName = '';
+    this.newCustomerPhone = this.customerSearchQuery.trim();
+    this.newCustomerEmail = '';
+    this.showCustomerModal.set(true);
+  }
+
+  closeCustomerModal(): void {
+    if (this.isSavingCustomer()) return;
+    this.showCustomerModal.set(false);
+  }
+
+  submitCreateCustomer(): void {
+    if (!this.newCustomerName.trim()) {
+      this.toastService.warning('Vui lòng nhập họ tên khách hàng.');
+      return;
+    }
+
+    this.isSavingCustomer.set(true);
+    this.orderService
+      .createCustomer({
+        full_name: this.newCustomerName.trim(),
+        phone: this.newCustomerPhone.trim() || undefined,
+        email: this.newCustomerEmail.trim() || undefined
+      })
+      .subscribe({
+        next: created => {
+          this.isSavingCustomer.set(false);
+          this.showCustomerModal.set(false);
+          this.selectedCustomer.set(created);
+          this.customerResults.set([]);
+          this.customerSearchQuery = '';
+          this.toastService.success(`Đã thêm khách hàng ${created.full_name}.`);
+        },
+        error: err => {
+          this.isSavingCustomer.set(false);
+          this.toastService.error(this.extractError(err, 'Không thể tạo khách hàng mới.'));
+        }
+      });
+  }
+
+  // ===========================================================================
+  // TẠO ĐƠN POS + THANH TOÁN + SHORT POLLING QR + IN K80
+  // ===========================================================================
+  submitCheckout(): void {
+    if (this.cart().length === 0) {
+      this.toastService.warning('Giỏ hàng POS đang trống.');
+      return;
+    }
+
+    if (this.discountAmount() < 0) {
+      this.toastService.warning('Số tiền giảm giá không được âm.');
+      return;
+    }
+
+    if (this.paymentMethod() === 'CASH' && this.customerCashInput() > 0 && this.customerCashInput() < this.grandTotal()) {
+      this.toastService.warning('Tiền khách đưa đang nhỏ hơn tổng tiền cần thanh toán.');
+      return;
+    }
+
+    this.stockErrorMessage.set('');
+    this.isSubmittingOrder.set(true);
+
+    const orderKey = this.getOrCreateIdempotencyKey();
+
+    this.orderService
+      .createPosOrder(
+        {
+          customer_id: this.selectedCustomer()?.id ?? null,
+          channel: 'POS',
+          discount_amount: String(this.discountAmount() || 0),
+          note: this.orderNote().trim() || undefined,
+          idempotency_key: orderKey,
+          items: this.cart().map(item => ({
+            product_id: item.product.id,
+            quantity: item.quantity.toFixed(3)
+          }))
+        },
+        orderKey
+      )
+      .subscribe({
+        next: order => {
+          this.activeOrder.set(order);
+          this.initiatePayment(order, orderKey);
+        },
+        error: err => {
+          this.isSubmittingOrder.set(false);
+          const msg = this.extractStockOrOrderError(err);
+          this.stockErrorMessage.set(msg);
+          this.toastService.error(msg);
+        }
+      });
+  }
+
+  private initiatePayment(order: Order, orderKey: string): void {
+    const paymentKey = `pay-${orderKey}`;
+    const method = this.paymentMethod();
+
+    this.paymentService
+      .createPayment(
+        {
+          order_id: order.id,
+          order_code: order.order_code,
+          amount: order.total_amount,
+          method,
+          idempotency_key: paymentKey
+        },
+        paymentKey
+      )
+      .subscribe({
+        next: payment => {
+          this.activePayment.set(payment);
+
+          if (payment.status === 'SUCCEEDED') {
+            this.handlePaymentSucceeded(order, payment);
+            return;
+          }
+
+          if (method === 'CASH') {
+            this.paymentService.confirmPayment(payment.id).subscribe({
+              next: confirmed => this.handlePaymentSucceeded(order, confirmed),
+              error: err => {
+                this.isSubmittingOrder.set(false);
+                this.toastService.error(this.extractError(err, 'Không thể xác nhận thu tiền mặt.'));
+              }
+            });
+            return;
+          }
+
+          // BANK_QR / VNPAY_MOCK / MOMO_MOCK: mở modal QR/mock và bật Short Polling 2.5s
+          this.isSubmittingOrder.set(false);
+          this.showPaymentModal.set(true);
+          this.startPollingPayment(payment.id, order);
+        },
+        error: err => {
+          this.isSubmittingOrder.set(false);
+          this.toastService.error(
+            this.extractError(err, 'Không thể khởi tạo giao dịch thanh toán.')
+          );
+        }
+      });
+  }
+
+  private startPollingPayment(paymentId: string, order: Order): void {
+    this.stopPolling();
+    this.pollingTimer = setInterval(() => {
+      this.paymentService.getPaymentById(paymentId).subscribe({
+        next: latest => {
+          this.activePayment.set(latest);
+          if (latest.status === 'SUCCEEDED') {
+            this.stopPolling();
+            this.showPaymentModal.set(false);
+            this.handlePaymentSucceeded(order, latest);
+          } else if (latest.status === 'FAILED') {
+            this.stopPolling();
+            this.showPaymentModal.set(false);
+            this.toastService.error(
+              `Thanh toán đơn ${order.order_code} thất bại. Hệ thống đã giải phóng giữ hàng.`
+            );
+            this.loadStockSummary();
+          }
+        },
+        error: () => {}
+      });
+    }, 2500);
+  }
+
+  private stopPolling(): void {
+    if (this.pollingTimer) {
+      clearInterval(this.pollingTimer);
+      this.pollingTimer = null;
+    }
+  }
+
+  simulateGatewayCallback(status: 'SUCCEEDED' | 'FAILED'): void {
+    const payment = this.activePayment();
+    const order = this.activeOrder();
+    if (!payment || !order || this.isSimulatingCallback()) return;
+
+    this.isSimulatingCallback.set(true);
+    this.paymentService
+      .simulateCallback({
+        payment_id: payment.id,
+        order_id: order.id,
+        provider_transaction_id: payment.provider_transaction_id || `MOCK-${Date.now()}`,
+        status,
+        provider_event_id: `evt-${payment.id}-${status}-${Date.now()}`
+      })
+      .subscribe({
+        next: updated => {
+          this.isSimulatingCallback.set(false);
+          this.activePayment.set(updated);
+          if (updated.status === 'SUCCEEDED') {
+            this.stopPolling();
+            this.showPaymentModal.set(false);
+            this.handlePaymentSucceeded(order, updated);
+          } else if (updated.status === 'FAILED') {
+            this.stopPolling();
+            this.showPaymentModal.set(false);
+            this.toastService.error(
+              `Thanh toán đơn ${order.order_code} thất bại. Giữ hàng đã được hoàn trả.`
+            );
+            this.loadStockSummary();
+          }
+        },
+        error: err => {
+          this.isSimulatingCallback.set(false);
+          this.toastService.error(this.extractError(err, 'Không thể gửi callback mô phỏng.'));
+        }
+      });
+  }
+
+  closePaymentModal(): void {
+    this.stopPolling();
+    this.showPaymentModal.set(false);
+  }
+
+  private handlePaymentSucceeded(order: Order, payment: Payment): void {
+    this.isSubmittingOrder.set(false);
+    this.toastService.success(
+      `Thanh toán thành công đơn ${order.order_code} (${this.formatVnd(payment.amount)}).`
+    );
+
+    // Lưu snapshot cho hóa đơn K80 trước khi dọn giỏ hàng
+    const cashGiven =
+      payment.method === 'CASH'
+        ? this.customerCashInput() || Number(payment.amount)
+        : Number(payment.amount);
+    const change = Math.max(0, cashGiven - Number(payment.amount));
+
+    this.receiptOrder.set(order);
+    this.receiptPayment.set(payment);
+    this.receiptCashGiven.set(cashGiven);
+    this.receiptChangeDue.set(change);
+    this.showReceiptModal.set(true);
+
+    this.clearCart();
+    this.selectedCustomer.set(null);
+    this.loadStockSummary();
+  }
+
+  getQrImageUrl(payment: Payment, order: Order): string {
+    if (payment.qr_url) return payment.qr_url;
+    const amount = Math.round(Number(payment.amount || 0));
+    const addInfo = encodeURIComponent(order.order_code);
+    return `https://img.vietqr.io/image/VCB-1029384756-compact2.png?amount=${amount}&addInfo=${addInfo}`;
+  }
+
+  printReceipt(): void {
+    window.print();
+  }
+
+  closeReceiptModal(): void {
+    this.showReceiptModal.set(false);
+    this.receiptOrder.set(null);
+    this.receiptPayment.set(null);
+  }
+
+  // ===========================================================================
+  // TIỆN ÍCH
+  // ===========================================================================
+  private getOrCreateIdempotencyKey(): string {
+    if (!this.currentIdempotencyKey) {
+      this.currentIdempotencyKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pos-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return this.currentIdempotencyKey;
+  }
+
+  private resetIdempotencyKey(): void {
+    this.currentIdempotencyKey = null;
+  }
+
+  private roundQty(val: number): number {
+    return Math.round(val * 1000) / 1000;
+  }
+
+  formatVnd(value: string | number | null | undefined): string {
+    const num = Number(value ?? 0);
+    if (Number.isNaN(num)) return '0 đ';
+    return `${Math.round(num).toLocaleString('vi-VN')} đ`;
+  }
+
+  formatQty(value: string | number | null | undefined): string {
+    const num = Number(value ?? 0);
+    if (Number.isNaN(num)) return '0';
+    return num.toLocaleString('vi-VN', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 3
+    });
+  }
+
+  formatMethodLabel(method: string): string {
+    switch (method) {
+      case 'CASH':
+        return 'Tiền mặt (CASH)';
+      case 'BANK_QR':
+        return 'Chuyển khoản VietQR';
+      case 'VNPAY_MOCK':
+        return 'VNPay (Mô phỏng)';
+      case 'MOMO_MOCK':
+        return 'MoMo (Mô phỏng)';
+      default:
+        return method;
+    }
+  }
+
+  private extractStockOrOrderError(err: any): string {
+    const code = err?.error?.code || err?.error?.detail?.code;
+    const detailMsg =
+      err?.error?.message ||
+      err?.error?.detail?.message ||
+      (typeof err?.error?.detail === 'string' ? err.error.detail : '');
+    if (code === 'INSUFFICIENT_STOCK') {
+      return detailMsg || 'Không đủ tồn kho khả dụng để tạo đơn hàng.';
+    }
+    return detailMsg || 'Không thể tạo đơn hàng POS. Vui lòng kiểm tra lại.';
+  }
+
+  private extractError(err: any, fallback: string): string {
+    return err?.error?.message || err?.error?.detail || fallback;
+  }
+}
