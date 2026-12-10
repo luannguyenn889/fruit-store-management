@@ -1,12 +1,13 @@
 /**
  * Module: core/services/chatbot.service.ts
  * Nhiệm vụ: Giao tiếp với Chatbot Service (:8007) qua API Gateway (`/api/v1/chatbot`),
- *           hỗ trợ SSE Streaming, gửi ảnh (Vision), ngữ cảnh trang và quản lý lịch sử phiên.
+ *           hỗ trợ SSE Streaming (tự động làm mới JWT trước khi mở stream), gửi ảnh (Vision),
+ *           ngữ cảnh trang/sản phẩm, lịch sử phiên và đánh giá phản hồi AI.
  */
 
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { AuthService } from './auth.service';
 
@@ -32,6 +33,7 @@ export interface ChatRequestPayload {
 
 export interface ChatResponse {
   session_id: string;
+  message_id?: string | null;
   guest_token?: string | null;
   reply: string;
   tools_used: string[];
@@ -52,7 +54,24 @@ export interface ChatMessageItem {
   role: 'user' | 'assistant' | string;
   content: string;
   tools_used: string[];
+  recommended_products?: RecommendedProduct[];
+  feedback?: 'up' | 'down' | null;
   created_at: string;
+}
+
+export interface ChatUsageStats {
+  session_count: number;
+  assistant_messages: number;
+  prompt_tokens: number;
+  candidates_tokens: number;
+  total_tokens: number;
+}
+
+export type ChatFeedbackValue = 'up' | 'down' | 'none';
+
+export interface MessageFeedbackResponse {
+  message_id: string;
+  feedback?: 'up' | 'down' | null;
 }
 
 export type ChatStreamEvent =
@@ -61,6 +80,7 @@ export type ChatStreamEvent =
   | {
       type: 'done';
       session_id: string;
+      message_id?: string | null;
       guest_token?: string | null;
       tools_used: string[];
       recommended_products: RecommendedProduct[];
@@ -71,19 +91,58 @@ export type ChatStreamEvent =
   providedIn: 'root'
 })
 export class ChatbotService {
+  private readonly http = inject(HttpClient);
+  private readonly authService = inject(AuthService);
+
   private readonly apiUrl = `${environment.apiBaseUrl}/chatbot`;
   private readonly gatewayOrigin = environment.apiBaseUrl.replace(/\/api\/v1\/?$/, '');
-
-  constructor(
-    private http: HttpClient,
-    private authService: AuthService
-  ) {}
 
   private getOptionalHeaders(): HttpHeaders {
     const token = this.authService.getToken();
     return token
       ? new HttpHeaders({ Authorization: `Bearer ${token}` })
       : new HttpHeaders();
+  }
+
+  private decodeJwtExp(token: string): number | null {
+    try {
+      const parts = token.split('.');
+      if (parts.length < 2) {
+        return null;
+      }
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+      const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+      return typeof payload.exp === 'number' ? payload.exp : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Đảm bảo `fetch()` streaming luôn dùng Access Token còn hạn (vì `fetch` không đi qua Angular HttpInterceptor).
+   * Nếu token sắp/đã hết hạn và có Refresh Token, chủ động làm mới trước khi gọi stream.
+   */
+  private async getValidAccessToken(): Promise<string | null> {
+    const token = this.authService.getToken();
+    if (!token) {
+      return null;
+    }
+    const exp = this.decodeJwtExp(token);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (exp !== null && exp - nowSeconds > 30) {
+      return token;
+    }
+    const refreshToken = this.authService.getRefreshToken();
+    if (!refreshToken) {
+      return exp !== null && exp <= nowSeconds ? null : token;
+    }
+    try {
+      const refreshed = await firstValueFrom(this.authService.refreshSession());
+      return refreshed.access_token;
+    } catch {
+      return null;
+    }
   }
 
   resolveImageUrl(imageUrl?: string | null): string | null {
@@ -106,22 +165,64 @@ export class ChatbotService {
   sendMessageStream(payload: ChatRequestPayload): Observable<ChatStreamEvent> {
     return new Observable<ChatStreamEvent>(observer => {
       const controller = new AbortController();
-      const token = this.authService.getToken();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream'
-      };
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
+      let closedBySubscriber = false;
 
-      fetch(`${this.apiUrl}/chat/stream`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      })
-        .then(async res => {
+      const parseBlock = (block: string): void => {
+        const lines = block.split(/\r?\n/);
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        const dataStr = dataLines.join('\n');
+        if (!dataStr) {
+          return;
+        }
+        const parsed = JSON.parse(dataStr);
+        if (eventName === 'status') {
+          observer.next({ type: 'status', message: parsed.message || '' });
+        } else if (eventName === 'delta') {
+          observer.next({ type: 'delta', text: parsed.text || '' });
+        } else if (eventName === 'done') {
+          observer.next({
+            type: 'done',
+            session_id: parsed.session_id,
+            message_id: parsed.message_id || null,
+            guest_token: parsed.guest_token || null,
+            tools_used: parsed.tools_used || [],
+            recommended_products: parsed.recommended_products || [],
+            suggestions: parsed.suggestions || []
+          });
+        } else if (eventName === 'error') {
+          throw new Error(parsed.message || 'Lỗi streaming Chatbot');
+        }
+      };
+
+      (async () => {
+        try {
+          const token = await this.getValidAccessToken();
+          if (closedBySubscriber) {
+            return;
+          }
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream'
+          };
+          if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+          }
+
+          const res = await fetch(`${this.apiUrl}/chat/stream`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          });
+
           if (!res.ok) {
             let errMsg = `HTTP ${res.status}`;
             try {
@@ -146,57 +247,44 @@ export class ChatbotService {
               break;
             }
             buffer += decoder.decode(value, { stream: true });
-            const rawEvents = buffer.split('\n\n');
+            const rawEvents = buffer.split(/\r?\n\r?\n/);
             buffer = rawEvents.pop() || '';
-
             for (const block of rawEvents) {
-              const lines = block.split('\n');
-              let eventName = 'message';
-              let dataLine = '';
-              for (const line of lines) {
-                if (line.startsWith('event:')) {
-                  eventName = line.slice(6).trim();
-                } else if (line.startsWith('data:')) {
-                  dataLine += line.slice(5).trim();
-                }
-              }
-              if (!dataLine) {
-                continue;
-              }
               try {
-                const parsed = JSON.parse(dataLine);
-                if (eventName === 'status') {
-                  observer.next({ type: 'status', message: parsed.message || '' });
-                } else if (eventName === 'delta') {
-                  observer.next({ type: 'delta', text: parsed.text || '' });
-                } else if (eventName === 'done') {
-                  observer.next({
-                    type: 'done',
-                    session_id: parsed.session_id,
-                    guest_token: parsed.guest_token || null,
-                    tools_used: parsed.tools_used || [],
-                    recommended_products: parsed.recommended_products || [],
-                    suggestions: parsed.suggestions || []
-                  });
-                } else if (eventName === 'error') {
-                  throw new Error(parsed.message || 'Lỗi streaming Chatbot');
-                }
+                parseBlock(block);
               } catch (e) {
-                if (e instanceof Error && eventName === 'error') {
-                  throw e;
+                if (e instanceof Error && e.message && !block.includes('SyntaxError')) {
+                  if (block.includes('event: error')) {
+                    throw e;
+                  }
                 }
               }
             }
           }
+
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            try {
+              parseBlock(buffer);
+            } catch (e) {
+              if (e instanceof Error && buffer.includes('event: error')) {
+                throw e;
+              }
+            }
+          }
+
           observer.complete();
-        })
-        .catch(err => {
-          if (err?.name !== 'AbortError') {
+        } catch (err) {
+          if (!closedBySubscriber && (err as { name?: string })?.name !== 'AbortError') {
             observer.error(err);
           }
-        });
+        }
+      })();
 
-      return () => controller.abort();
+      return () => {
+        closedBySubscriber = true;
+        controller.abort();
+      };
     });
   }
 
@@ -215,6 +303,24 @@ export class ChatbotService {
 
   deleteSession(sessionId: string): Observable<void> {
     return this.http.delete<void>(`${this.apiUrl}/sessions/${sessionId}`, {
+      headers: this.getOptionalHeaders()
+    });
+  }
+
+  submitFeedback(
+    messageId: string,
+    feedback: ChatFeedbackValue,
+    guestToken?: string | null
+  ): Observable<MessageFeedbackResponse> {
+    return this.http.patch<MessageFeedbackResponse>(
+      `${this.apiUrl}/messages/${messageId}/feedback`,
+      { feedback, guest_token: guestToken ?? null },
+      { headers: this.getOptionalHeaders() }
+    );
+  }
+
+  getUsageStats(): Observable<ChatUsageStats> {
+    return this.http.get<ChatUsageStats>(`${this.apiUrl}/usage`, {
       headers: this.getOptionalHeaders()
     });
   }

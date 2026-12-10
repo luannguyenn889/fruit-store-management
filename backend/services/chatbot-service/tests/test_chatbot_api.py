@@ -519,3 +519,226 @@ def test_role_based_system_instruction_and_suggestions() -> None:
     assert any("danh mục" in s for s in chatbot_service._default_suggestions("MANAGER"))
 
 
+@pytest.mark.asyncio
+async def test_stream_validates_before_opening_sse_stream(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
+
+    # 1. Ảnh sai mime type -> trả HTTP 422 JSON ngay lập tức thay vì 200 text/event-stream
+    bad_img = await client.post(
+        "/api/v1/chatbot/chat/stream",
+        headers=GUEST_HEADERS,
+        json={
+            "message": "Nhận diện giúp tôi",
+            "image_base64": "aGVsbG8=",
+            "image_mime_type": "image/svg+xml",
+        },
+    )
+    assert bad_img.status_code == 422
+    assert bad_img.json()["code"] == "INVALID_IMAGE_MIME"
+
+    # 2. Tạo session khách -> gửi sai guest_token qua stream -> trả HTTP 403 JSON
+    class FakeModels:
+        def generate_content(self, model: str, contents: List[Any], config: Any) -> Any:
+            return SimpleNamespace(function_calls=[], candidates=[], text="Chào bạn!")
+
+    monkeypatch.setattr(
+        chatbot_service,
+        "_default_client_factory",
+        lambda _key: SimpleNamespace(models=FakeModels()),
+    )
+    created = await client.post(
+        "/api/v1/chatbot/chat",
+        headers=GUEST_HEADERS,
+        json={"message": "Xin chào"},
+    )
+    assert created.status_code == 200
+    sid = created.json()["session_id"]
+
+    bad_stream = await client.post(
+        "/api/v1/chatbot/chat/stream",
+        headers=GUEST_HEADERS,
+        json={"message": "Hỏi tiếp", "session_id": sid, "guest_token": "wrong-token"},
+    )
+    assert bad_stream.status_code == 403
+    assert bad_stream.json()["code"] == "FORBIDDEN"
+
+
+@pytest.mark.asyncio
+async def test_multi_turn_accumulates_tokens_restores_cards_and_feedback(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
+    chatbot_service.clear_model_cooldowns()
+
+    async def fake_execute(self: ToolExecutor, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        self._upsert_product_card(
+            {
+                "id": "2b17e54e-9e0d-42b9-814a-2153f452b9b9",
+                "sku": "XOAI-HL-01",
+                "name": "Xoài cát Hòa Lộc",
+                "unit": "kg",
+                "price": "70000.00",
+                "available_quantity": "12.5",
+            }
+        )
+        return {"ok": True}
+
+    monkeypatch.setattr(ToolExecutor, "execute", fake_execute)
+
+    turn = {"idx": 0}
+
+    class FakeMultiTurnModels:
+        def generate_content(self, model: str, contents: List[Any], config: Any) -> Any:
+            turn["idx"] += 1
+            if turn["idx"] == 1:
+                return SimpleNamespace(
+                    function_calls=[SimpleNamespace(name="search_products", args={"query": "Xoài"})],
+                    candidates=[SimpleNamespace(content=None)],
+                    text=None,
+                    usage_metadata=SimpleNamespace(
+                        prompt_token_count=40, candidates_token_count=10, total_token_count=50
+                    ),
+                )
+            return SimpleNamespace(
+                function_calls=[],
+                candidates=[],
+                text="Xoài cát Hòa Lộc giá 70.000đ/kg.",
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=60, candidates_token_count=20, total_token_count=80
+                ),
+            )
+
+    monkeypatch.setattr(
+        chatbot_service,
+        "_default_client_factory",
+        lambda _key: SimpleNamespace(models=FakeMultiTurnModels()),
+    )
+
+    resp = await client.post(
+        "/api/v1/chatbot/chat",
+        headers=CUSTOMER_HEADERS,
+        json={"message": "Tìm xoài cát"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    sid = body["session_id"]
+    msg_id = body["message_id"]
+    assert msg_id
+    assert len(body["recommended_products"]) == 1
+
+    # Kiểm tra /usage cộng dồn đủ 50 + 80 = 130 tokens qua SQL aggregate
+    usage_resp = await client.get("/api/v1/chatbot/usage", headers=CUSTOMER_HEADERS)
+    assert usage_resp.status_code == 200
+    assert usage_resp.json()["prompt_tokens"] == 100
+    assert usage_resp.json()["candidates_tokens"] == 30
+    assert usage_resp.json()["total_tokens"] == 130
+
+    # Khôi phục lịch sử vẫn giữ recommended_products và feedback
+    fb_resp = await client.patch(
+        f"/api/v1/chatbot/messages/{msg_id}/feedback",
+        headers=CUSTOMER_HEADERS,
+        json={"feedback": "up"},
+    )
+    assert fb_resp.status_code == 200
+    assert fb_resp.json()["feedback"] == "up"
+
+    # Người khác không thể đánh giá tin nhắn của user này
+    other_headers = {
+        "X-Internal-Key": settings.INTERNAL_API_KEY,
+        "X-User-Id": str(uuid4()),
+        "X-User-Role": "CUSTOMER",
+    }
+    forbidden_fb = await client.patch(
+        f"/api/v1/chatbot/messages/{msg_id}/feedback",
+        headers=other_headers,
+        json={"feedback": "down"},
+    )
+    assert forbidden_fb.status_code == 403
+
+    msgs_resp = await client.get(
+        f"/api/v1/chatbot/sessions/{sid}/messages", headers=CUSTOMER_HEADERS
+    )
+    assert msgs_resp.status_code == 200
+    assistant_msg = msgs_resp.json()[1]
+    assert assistant_msg["feedback"] == "up"
+    assert len(assistant_msg["recommended_products"]) == 1
+    assert assistant_msg["recommended_products"][0]["sku"] == "XOAI-HL-01"
+
+
+@pytest.mark.asyncio
+async def test_vietnamese_accent_normalization_and_new_tools_rbac(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import tool_executor as te
+
+    te.clear_stock_cache()
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> Any:
+            return self._payload
+
+    class FakeHttpClient:
+        async def get(self, url: str, headers: Any = None, params: Any = None) -> FakeResp:
+            if url.endswith("/stock/public"):
+                return FakeResp(
+                    200,
+                    {
+                        "products": [
+                            {
+                                "product_id": "p-1",
+                                "sku": "XOAI-HL-01",
+                                "product_name": "Xoài cát Hòa Lộc",
+                                "available_quantity": "15.0",
+                            },
+                            {
+                                "product_id": "p-2",
+                                "sku": "DAU-DL-01",
+                                "product_name": "Dâu tây Đà Lạt",
+                                "available_quantity": "5.0",
+                            },
+                        ]
+                    },
+                )
+            if url.endswith("/inventory/lots"):
+                return FakeResp(200, {"items": [{"lot_code": "LOT-001"}], "total": 1})
+            if url.endswith("/inventory/movements"):
+                return FakeResp(200, {"items": [{"movement_type": "IMPORT"}], "total": 1})
+            if url.endswith("/price-history"):
+                return FakeResp(200, [{"old_price": "65000", "new_price": "70000"}])
+            return FakeResp(404, {})
+
+    monkeypatch.setattr(te, "get_shared_http_client", lambda: FakeHttpClient())
+
+    cust_exec = ToolExecutor(user_role="CUSTOMER", user_id=CUSTOMER_ID, request_id="req-vi")
+    stock_res = await cust_exec.execute("check_stock", {"keyword": "xoai cat hoa loc"})
+    assert len(stock_res["items"]) == 1
+    assert stock_res["items"][0]["sku"] == "XOAI-HL-01"
+
+    # Tìm thẻ sản phẩm gợi ý khi câu trả lời không dấu vẫn khớp
+    matched = cust_exec.filter_recommended_products("Cửa hàng có xoai cat hoa loc ạ")
+    assert len(matched) == 1
+    assert matched[0].sku == "XOAI-HL-01"
+
+    # RBAC chặn CUSTOMER gọi list_lots và get_stock_movements
+    assert (await cust_exec.execute("list_lots", {}))["error"] == "FORBIDDEN"
+    assert (await cust_exec.execute("get_stock_movements", {}))["error"] == "FORBIDDEN"
+
+    # Công khai xem lịch sử giá
+    price_hist = await cust_exec.execute("get_price_history", {"product_id": "p-1"})
+    assert price_hist["history"][0]["new_price"] == "70000"
+
+    # MANAGER được phép gọi list_lots & get_stock_movements
+    mgr_exec = ToolExecutor(user_role="MANAGER", user_id=MANAGER_ID, request_id="req-mgr")
+    lots_res = await mgr_exec.execute("list_lots", {"status": "AVAILABLE"})
+    assert lots_res["total"] == 1
+    mov_res = await mgr_exec.execute("get_stock_movements", {"limit": 5})
+    assert mov_res["total"] == 1
+
+
+

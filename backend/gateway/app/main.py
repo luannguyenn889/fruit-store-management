@@ -77,9 +77,14 @@ def _prune_bucket(bucket: Deque[float], now: float) -> None:
 def _is_rate_limited(
     buckets: Dict[str, Deque[float]], key: str, max_attempts: int = RATE_LIMIT_MAX_ATTEMPTS
 ) -> bool:
+    bucket = buckets.get(key)
+    if not bucket:
+        return False
     now = time.monotonic()
-    bucket = buckets[key]
     _prune_bucket(bucket, now)
+    if not bucket:
+        buckets.pop(key, None)
+        return False
     return len(bucket) >= max_attempts
 
 
@@ -88,6 +93,26 @@ def _record_rate_event(buckets: Dict[str, Deque[float]], key: str) -> None:
     bucket = buckets[key]
     _prune_bucket(bucket, now)
     bucket.append(now)
+
+
+def _rate_limit_response(message: str, request_id: str) -> JSONResponse:
+    limited = JSONResponse(
+        status_code=429,
+        content={
+            "code": "RATE_LIMIT_EXCEEDED",
+            "message": message,
+            "details": {"retry_after_seconds": RATE_LIMIT_WINDOW_SECONDS},
+        },
+    )
+    limited.headers["X-Request-ID"] = request_id
+    limited.headers["Retry-After"] = str(RATE_LIMIT_WINDOW_SECONDS)
+    return limited
+
+
+def _chatbot_rate_key(claims: Optional[Dict[str, Any]], client_ip: str) -> str:
+    if claims and claims.get("sub"):
+        return f"user:{claims['sub']}"
+    return f"ip:{client_ip}"
 
 # Các hop-by-hop headers không được chuyển tiếp qua proxy
 HOP_BY_HOP_HEADERS = {
@@ -139,6 +164,12 @@ def is_public_route(method: str, path: str) -> bool:
         "/api/v1/chatbot/chat",
         "/api/v1/chatbot/chat/stream",
     }:
+        return True
+    if (
+        upper_method == "PATCH"
+        and normalized_path.startswith("/api/v1/chatbot/messages/")
+        and normalized_path.endswith("/feedback")
+    ):
         return True
     return False
 
@@ -256,47 +287,18 @@ async def forward_request(
     client_ip = _extract_client_ip(request)
     if upper_method == "POST" and normalized_path == "/api/v1/auth/login":
         if _is_rate_limited(_FAILED_LOGIN_BUCKETS, client_ip):
-            limited = JSONResponse(
-                status_code=429,
-                content={
-                    "code": "RATE_LIMIT_EXCEEDED",
-                    "message": "Bạn đã đăng nhập sai quá nhiều lần. Vui lòng thử lại sau 1 phút.",
-                    "details": {"retry_after_seconds": RATE_LIMIT_WINDOW_SECONDS},
-                },
+            return _rate_limit_response(
+                "Bạn đã đăng nhập sai quá nhiều lần. Vui lòng thử lại sau 1 phút.",
+                request_id,
             )
-            limited.headers["X-Request-ID"] = request_id
-            return limited
 
     if upper_method == "POST" and normalized_path == "/api/v1/auth/forgot-password":
         if _is_rate_limited(_FORGOT_PASSWORD_BUCKETS, client_ip):
-            limited = JSONResponse(
-                status_code=429,
-                content={
-                    "code": "RATE_LIMIT_EXCEEDED",
-                    "message": "Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau 1 phút.",
-                    "details": {"retry_after_seconds": RATE_LIMIT_WINDOW_SECONDS},
-                },
+            return _rate_limit_response(
+                "Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau 1 phút.",
+                request_id,
             )
-            limited.headers["X-Request-ID"] = request_id
-            return limited
         _record_rate_event(_FORGOT_PASSWORD_BUCKETS, client_ip)
-
-    if upper_method == "POST" and normalized_path in {
-        "/api/v1/chatbot/chat",
-        "/api/v1/chatbot/chat/stream",
-    }:
-        if _is_rate_limited(_CHATBOT_BUCKETS, client_ip, CHATBOT_RATE_LIMIT_MAX):
-            limited = JSONResponse(
-                status_code=429,
-                content={
-                    "code": "RATE_LIMIT_EXCEEDED",
-                    "message": "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
-                    "details": {"retry_after_seconds": RATE_LIMIT_WINDOW_SECONDS},
-                },
-            )
-            limited.headers["X-Request-ID"] = request_id
-            return limited
-        _record_rate_event(_CHATBOT_BUCKETS, client_ip)
 
     require_token = not is_public_route(request.method, request.url.path)
 
@@ -304,6 +306,18 @@ async def forward_request(
     if auth_error is not None:
         auth_error.headers["X-Request-ID"] = request_id
         return auth_error
+
+    if upper_method == "POST" and normalized_path in {
+        "/api/v1/chatbot/chat",
+        "/api/v1/chatbot/chat/stream",
+    }:
+        chat_key = _chatbot_rate_key(claims, client_ip)
+        if _is_rate_limited(_CHATBOT_BUCKETS, chat_key, CHATBOT_RATE_LIMIT_MAX):
+            return _rate_limit_response(
+                "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
+                request_id,
+            )
+        _record_rate_event(_CHATBOT_BUCKETS, chat_key)
 
     upstream_headers = build_upstream_headers(request, request_id, claims)
     target_url = f"{upstream_base_url.rstrip('/')}{request.url.path}"
@@ -503,49 +517,86 @@ async def forward_sse_stream(
     service_label: str,
     timeout: float = 45.0,
 ) -> Response:
-    """Chuyển tiếp SSE stream từ Chatbot Service về Client không buffer toàn bộ body."""
+    """Chuyển tiếp SSE stream từ Chatbot Service về Client không buffer toàn bộ body, giữ nguyên mã lỗi 4xx/5xx."""
     request_id = request.headers.get("X-Request-ID") or str(uuid4())
     normalized_path = request.url.path.rstrip("/") or "/"
     client_ip = _extract_client_ip(request)
-
-    if _is_rate_limited(_CHATBOT_BUCKETS, client_ip, CHATBOT_RATE_LIMIT_MAX):
-        limited = JSONResponse(
-            status_code=429,
-            content={
-                "code": "RATE_LIMIT_EXCEEDED",
-                "message": "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
-                "details": {"retry_after_seconds": RATE_LIMIT_WINDOW_SECONDS},
-            },
-        )
-        limited.headers["X-Request-ID"] = request_id
-        return limited
-    _record_rate_event(_CHATBOT_BUCKETS, client_ip)
 
     claims, auth_error = verify_jwt_from_request(request, require_token=False)
     if auth_error is not None:
         auth_error.headers["X-Request-ID"] = request_id
         return auth_error
 
+    chat_key = _chatbot_rate_key(claims, client_ip)
+    if _is_rate_limited(_CHATBOT_BUCKETS, chat_key, CHATBOT_RATE_LIMIT_MAX):
+        return _rate_limit_response(
+            "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
+            request_id,
+        )
+    _record_rate_event(_CHATBOT_BUCKETS, chat_key)
+
     upstream_headers = build_upstream_headers(request, request_id, claims)
     target_url = f"{upstream_base_url.rstrip('/')}{normalized_path}"
+    if request.url.query:
+        target_url = f"{target_url}?{request.url.query}"
     body = await request.body()
+
+    stream_client = httpx.AsyncClient(timeout=timeout)
+    upstream_ctx = stream_client.stream(
+        method=request.method,
+        url=target_url,
+        headers=upstream_headers,
+        content=body,
+    )
+    try:
+        upstream_resp = await upstream_ctx.__aenter__()
+    except httpx.RequestError as exc:
+        await stream_client.aclose()
+        err_resp = JSONResponse(
+            status_code=502,
+            content={
+                "code": "UPSTREAM_UNAVAILABLE",
+                "message": f"Dịch vụ '{service_label}' hiện không phản hồi. Vui lòng thử lại sau.",
+                "details": {"service": service_label, "reason": str(exc)},
+            },
+        )
+        err_resp.headers["X-Request-ID"] = request_id
+        return err_resp
+    except Exception:
+        await stream_client.aclose()
+        raise
+
+    if upstream_resp.status_code != 200:
+        try:
+            raw_body = await upstream_resp.aread()
+            response_headers = {
+                k: v
+                for k, v in upstream_resp.headers.items()
+                if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() != "x-request-id"
+            }
+            response_headers["X-Request-ID"] = request_id
+            return Response(
+                content=raw_body,
+                status_code=upstream_resp.status_code,
+                headers=response_headers,
+                media_type=upstream_resp.headers.get("content-type"),
+            )
+        finally:
+            await upstream_ctx.__aexit__(None, None, None)
+            await stream_client.aclose()
 
     async def event_stream():
         try:
-            async with httpx.AsyncClient(timeout=timeout) as stream_client:
-                async with stream_client.stream(
-                    method=request.method,
-                    url=target_url,
-                    headers=upstream_headers,
-                    content=body,
-                ) as upstream_resp:
-                    async for chunk in upstream_resp.aiter_bytes():
-                        if chunk:
-                            yield chunk
+            async for chunk in upstream_resp.aiter_bytes():
+                if chunk:
+                    yield chunk
         except httpx.RequestError as exc:
             yield (
                 f'event: error\ndata: {{"message": "Dịch vụ {service_label} gián đoạn: {exc}"}}\n\n'
             ).encode("utf-8")
+        finally:
+            await upstream_ctx.__aexit__(None, None, None)
+            await stream_client.aclose()
 
     return StreamingResponse(
         event_stream(),

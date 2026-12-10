@@ -2,10 +2,12 @@
 Module: app.services.tool_executor (Chatbot Service)
 Nhiệm vụ: Thực thi các Tool (Function Calling) gọi sang `Catalog Service` (:8002)
           và `Inventory Service` (:8003) qua `httpx.AsyncClient` dùng chung,
-          có cache TTL ngắn cho tồn kho công khai và không mượn quyền `STAFF`.
+          hỗ trợ chuẩn hóa tìm kiếm tiếng Việt không dấu, cache TTL ngắn cho tồn kho công khai
+          và phân quyền RBAC nghiêm ngặt cho các nghiệp vụ kho nội bộ.
 """
 
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
@@ -19,12 +21,33 @@ _SHARED_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
 _STOCK_CACHE: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 
 
+def normalize_vi_text(text: str) -> str:
+    """Chuẩn hóa chuỗi tiếng Việt về chữ thường không dấu để so khớp linh hoạt."""
+    if not text:
+        return ""
+    replaced = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFD", replaced)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return " ".join(stripped.lower().split())
+
+
 def get_shared_http_client() -> httpx.AsyncClient:
     """Tái sử dụng một AsyncClient dùng chung cho các lời gọi REST nội bộ."""
     global _SHARED_HTTP_CLIENT
     if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
-        _SHARED_HTTP_CLIENT = httpx.AsyncClient(timeout=8.0)
+        _SHARED_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=8.0,
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=15),
+        )
     return _SHARED_HTTP_CLIENT
+
+
+async def close_shared_http_client() -> None:
+    """Đóng AsyncClient dùng chung khi service tắt."""
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is not None and not _SHARED_HTTP_CLIENT.is_closed:
+        await _SHARED_HTTP_CLIENT.aclose()
+    _SHARED_HTTP_CLIENT = None
 
 
 def clear_stock_cache() -> None:
@@ -52,12 +75,12 @@ class ToolExecutor:
         all_items = list(self._collected.values())
         if not all_items:
             return []
-        lower_reply = (reply_text or "").lower()
+        norm_reply = normalize_vi_text(reply_text or "")
         matched = [
             p
             for p in all_items
-            if p.name.lower() in lower_reply
-            or (p.sku and p.sku.lower() in lower_reply)
+            if normalize_vi_text(p.name) in norm_reply
+            or (p.sku and normalize_vi_text(p.sku) in norm_reply)
         ]
         if matched:
             return matched[:4]
@@ -113,6 +136,8 @@ class ToolExecutor:
             )
         if name == "get_product_detail":
             return await self._get_product_detail(product_id=str(args.get("product_id", "")))
+        if name == "get_price_history":
+            return await self._get_price_history(product_id=str(args.get("product_id", "")))
         if name == "check_stock":
             return await self._check_stock(
                 product_id=args.get("product_id"),
@@ -132,6 +157,28 @@ class ToolExecutor:
                     "message": "Chức năng xem cảnh báo tồn kho thấp chỉ dành cho Quản lý / Nhân viên kho.",
                 }
             return await self._get_low_stock_products(threshold=float(args.get("threshold", 10)))
+        if name == "list_lots":
+            if self.user_role not in INTERNAL_INVENTORY_ROLES:
+                return {
+                    "error": "FORBIDDEN",
+                    "message": "Chức năng tra cứu chi tiết lô hàng chỉ dành cho Quản lý / Nhân viên kho.",
+                }
+            return await self._list_lots(
+                product_id=args.get("product_id"),
+                status=args.get("status"),
+                limit=int(args.get("limit", 10)),
+            )
+        if name == "get_stock_movements":
+            if self.user_role not in INTERNAL_INVENTORY_ROLES:
+                return {
+                    "error": "FORBIDDEN",
+                    "message": "Chức năng xem nhật ký biến động kho chỉ dành cho Quản lý / Nhân viên kho.",
+                }
+            return await self._get_stock_movements(
+                product_id=args.get("product_id"),
+                movement_type=args.get("movement_type"),
+                limit=int(args.get("limit", 15)),
+            )
 
         return {"error": "UNKNOWN_TOOL", "message": f"Tool '{name}' không được hỗ trợ."}
 
@@ -187,8 +234,28 @@ class ToolExecutor:
             if resp.status_code != 200:
                 return {"error": f"CATALOG_HTTP_{resp.status_code}"}
             data = resp.json()
+            raw_items = data.get("items", [])
+
+            # Nếu tìm có dấu trên backend không ra, thử lọc mềm không dấu trên tập ACTIVE
+            if query.strip() and not raw_items and not category_id:
+                norm_q = normalize_vi_text(query)
+                fallback_resp = await client.get(
+                    f"{settings.CATALOG_SERVICE_URL}/api/v1/catalog/products",
+                    headers=self._internal_headers(),
+                    params={"page": 1, "size": 100, "status": "ACTIVE"},
+                )
+                if fallback_resp.status_code == 200:
+                    all_active = fallback_resp.json().get("items", [])
+                    raw_items = [
+                        p
+                        for p in all_active
+                        if norm_q in normalize_vi_text(str(p.get("name", "")))
+                        or norm_q in normalize_vi_text(str(p.get("sku", "")))
+                        or norm_q in normalize_vi_text(str(p.get("origin", "")))
+                    ][: max(1, min(limit, 20))]
+
             items = []
-            for p in data.get("items", []):
+            for p in raw_items:
                 self._upsert_product_card(p)
                 items.append(
                     {
@@ -198,11 +265,11 @@ class ToolExecutor:
                         "unit": p.get("unit"),
                         "price": p.get("price"),
                         "origin": p.get("origin"),
-                        "shelf_life_days": p.get("shelf_life_days"),
+                        "shelf_life_days": p.get("shelf_life_days") or p.get("default_shelf_life_days"),
                         "storage_condition": p.get("storage_condition"),
                     }
                 )
-            return {"total": data.get("total", len(items)), "products": items}
+            return {"total": data.get("total", len(items)) if items == data.get("items", []) else len(items), "products": items}
         except httpx.RequestError as exc:
             return {"error": "CATALOG_UNAVAILABLE", "detail": str(exc)}
 
@@ -220,6 +287,22 @@ class ToolExecutor:
             detail = resp.json()
             self._upsert_product_card(detail)
             return detail
+        except httpx.RequestError as exc:
+            return {"error": "CATALOG_UNAVAILABLE", "detail": str(exc)}
+
+    async def _get_price_history(self, product_id: str) -> Dict[str, Any]:
+        if not product_id.strip():
+            return {"error": "INVALID_PRODUCT_ID"}
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.CATALOG_SERVICE_URL}/api/v1/catalog/products/{product_id.strip()}/price-history",
+                headers=self._internal_headers(),
+            )
+            if resp.status_code != 200:
+                return {"error": f"CATALOG_HTTP_{resp.status_code}"}
+            records = resp.json()
+            return {"product_id": product_id.strip(), "history": records[:10] if isinstance(records, list) else records}
         except httpx.RequestError as exc:
             return {"error": "CATALOG_UNAVAILABLE", "detail": str(exc)}
 
@@ -266,12 +349,12 @@ class ToolExecutor:
             assert products is not None
             filtered = products
             if keyword:
-                kw = keyword.strip().lower()
+                norm_kw = normalize_vi_text(keyword)
                 filtered = [
                     p
                     for p in filtered
-                    if kw in str(p.get("product_name", "")).lower()
-                    or kw in str(p.get("sku", "")).lower()
+                    if norm_kw in normalize_vi_text(str(p.get("product_name", "")))
+                    or norm_kw in normalize_vi_text(str(p.get("sku", "")))
                 ]
 
         result_items = []
@@ -315,8 +398,13 @@ class ToolExecutor:
                 return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
             products = resp.json().get("products", [])
             safe_threshold = max(0.0, threshold)
-            low_items = []
+
+            seen_pids: set[str] = set()
+            low_items: List[Dict[str, Any]] = []
             for p in products:
+                pid = str(p.get("product_id") or "")
+                if pid:
+                    seen_pids.add(pid)
                 qty = float(p.get("available_quantity") or 0)
                 if qty <= safe_threshold:
                     self._upsert_product_card(p)
@@ -326,8 +414,89 @@ class ToolExecutor:
                             "sku": p.get("sku"),
                             "product_name": p.get("product_name"),
                             "available_quantity": p.get("available_quantity"),
+                            "_sort_qty": qty,
                         }
                     )
-            return {"threshold": safe_threshold, "items": low_items[:20]}
+
+            # Bổ sung sản phẩm ACTIVE chưa có lô nào trong Inventory (tồn = 0)
+            try:
+                cat_resp = await client.get(
+                    f"{settings.CATALOG_SERVICE_URL}/api/v1/catalog/products",
+                    headers=self._internal_headers(),
+                    params={"page": 1, "size": 100, "status": "ACTIVE"},
+                )
+                if cat_resp.status_code == 200:
+                    for cp in cat_resp.json().get("items", []):
+                        cpid = str(cp.get("id") or "")
+                        if cpid and cpid not in seen_pids:
+                            card_payload = dict(cp)
+                            card_payload["available_quantity"] = "0"
+                            self._upsert_product_card(card_payload)
+                            low_items.append(
+                                {
+                                    "product_id": cpid,
+                                    "sku": cp.get("sku"),
+                                    "product_name": cp.get("name"),
+                                    "available_quantity": "0",
+                                    "_sort_qty": 0.0,
+                                }
+                            )
+            except httpx.RequestError:
+                pass
+
+            low_items.sort(key=lambda item: item["_sort_qty"])
+            cleaned = [
+                {k: v for k, v in item.items() if k != "_sort_qty"}
+                for item in low_items[:20]
+            ]
+            return {"threshold": safe_threshold, "items": cleaned}
+        except httpx.RequestError as exc:
+            return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
+
+    async def _list_lots(
+        self,
+        product_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: int = 10,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"page": 1, "limit": max(1, min(limit, 30))}
+        if product_id and str(product_id).strip():
+            params["product_id"] = str(product_id).strip()
+        if status and str(status).strip():
+            params["status"] = str(status).strip().upper()
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.INVENTORY_SERVICE_URL}/api/v1/inventory/lots",
+                headers=self._internal_headers(),
+                params=params,
+            )
+            if resp.status_code != 200:
+                return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
+            return resp.json()
+        except httpx.RequestError as exc:
+            return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
+
+    async def _get_stock_movements(
+        self,
+        product_id: Optional[str] = None,
+        movement_type: Optional[str] = None,
+        limit: int = 15,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"page": 1, "limit": max(1, min(limit, 30))}
+        if product_id and str(product_id).strip():
+            params["product_id"] = str(product_id).strip()
+        if movement_type and str(movement_type).strip():
+            params["movement_type"] = str(movement_type).strip().upper()
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.INVENTORY_SERVICE_URL}/api/v1/inventory/movements",
+                headers=self._internal_headers(),
+                params=params,
+            )
+            if resp.status_code != 200:
+                return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
+            return resp.json()
         except httpx.RequestError as exc:
             return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
