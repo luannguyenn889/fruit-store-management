@@ -9,6 +9,7 @@ Nhiệm vụ: Điểm khởi chạy chính (Entrypoint) của Order Service tạ
 """
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 from typing import AsyncIterator
 from uuid import uuid4
@@ -17,25 +18,52 @@ from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.customers import router as customers_router
+from app.api.v1.orders import router as orders_router
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
-from app.db.session import get_db
+from app.db.session import AsyncSessionLocal, get_db
+from app.services.order_service import OrderService
 
 logger = logging.getLogger("order-service")
+
+
+async def _expire_overdue_orders_loop() -> None:
+    """Tác vụ nền định kỳ 60 giây tự hủy đơn quá hạn TTL 15 phút và nhả giữ hàng FEFO."""
+    while True:
+        try:
+            await asyncio.sleep(60)
+            async with AsyncSessionLocal() as session:
+                service = OrderService(session)
+                result = await service.expire_overdue_orders()
+                if result.expired_count > 0:
+                    logger.info(
+                        "Đã tự động hết hạn %d đơn hàng quá TTL thanh toán.",
+                        result.expired_count,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi khi chạy tác vụ nền dọn đơn quá hạn TTL: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """
     Vòng đời khởi động/tắt của Order Service.
-    TODO (TV2 - mục 2.7): Khởi chạy background task (`asyncio.create_task`)
-    định kỳ 60 giây gọi logic `expire-overdue` để tự hủy đơn quá 15 phút và nhả kho,
-    sau đó cancel task gọn gàng ở phần shutdown sau `yield`.
+    Khởi chạy background task định kỳ 60 giây gọi `expire_overdue_orders`
+    và hủy task gọn gàng khi service dừng.
     """
     logger.info("Order Service starting up on port %s", settings.PORT)
+    expire_task = asyncio.create_task(_expire_overdue_orders_loop())
     try:
         yield
     finally:
+        expire_task.cancel()
+        try:
+            await expire_task
+        except asyncio.CancelledError:
+            pass
         logger.info("Order Service shutting down")
 
 
@@ -65,8 +93,8 @@ async def request_id_middleware(request: Request, call_next) -> Response:
     return response
 
 
-# TODO (TV1/TV2): Sau khi TV2 hoàn thành `app/api/v1/customers.py` và `app/api/v1/orders.py`,
-# gắn router tại đây với prefix=settings.API_V1_STR.
+app.include_router(customers_router, prefix=settings.API_V1_STR)
+app.include_router(orders_router, prefix=settings.API_V1_STR)
 
 
 async def _check_db_health(session: AsyncSession) -> dict:
