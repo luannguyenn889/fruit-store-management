@@ -158,6 +158,7 @@ class OrderRepository:
                 selectinload(Order.items),
                 selectinload(Order.status_history),
             )
+            .execution_options(populate_existing=True)
             .where(Order.id == order_id)
         )
         if for_update and self._supports_row_lock():

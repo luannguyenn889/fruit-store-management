@@ -18,11 +18,11 @@ from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.customers import router as customers_router
-from app.api.v1.orders import router as orders_router
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
 from app.db.session import AsyncSessionLocal, get_db
+from app.api.v1.customers import router as customers_router
+from app.api.v1.orders import router as orders_router
 from app.services.order_service import OrderService
 
 logger = logging.getLogger("order-service")
@@ -93,8 +93,7 @@ async def request_id_middleware(request: Request, call_next) -> Response:
     return response
 
 
-app.include_router(customers_router, prefix=settings.API_V1_STR)
-app.include_router(orders_router, prefix=settings.API_V1_STR)
+# Router nghiệp vụ sẽ được gắn sau các route /health ở cuối file để không che mất /api/v1/orders/health
 
 
 async def _check_db_health(session: AsyncSession) -> dict:
@@ -134,3 +133,7 @@ async def health_check(session: AsyncSession = Depends(get_db)) -> dict:
 async def gateway_health_check(session: AsyncSession = Depends(get_db)) -> dict:
     """Endpoint health check định tuyến qua Gateway `/api/v1/orders/health`."""
     return await _check_db_health(session)
+
+
+app.include_router(customers_router, prefix=settings.API_V1_STR)
+app.include_router(orders_router, prefix=settings.API_V1_STR)
