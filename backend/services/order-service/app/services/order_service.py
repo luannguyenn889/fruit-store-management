@@ -1,0 +1,1394 @@
+"""
+Module: app.services.order_service (Order Service)
+Nhiệm vụ: Xử lý toàn bộ nghiệp vụ cho phân hệ Khách hàng & Đơn hàng (Thành viên 2):
+          - CRUD khách hàng (`customers`) & sổ địa chỉ (`customer_addresses`),
+            chặn trùng số điện thoại (`409 PHONE_ALREADY_EXISTS`), hỗ trợ khách lẻ POS (`FR-D04`).
+          - Tạo đơn POS/ONLINE (`POST /orders`) có `Idempotency-Key` (`AC-05`),
+            lấy snapshot tên/SKU/đơn vị/đơn giá từ Catalog Service (:8002, `AC-12`),
+            khóa giữ hàng FEFO qua Inventory Service (:8003, `FR-D03`, `AC-03`).
+          - Lọc/phân trang danh sách đơn, xem chi tiết & lịch sử, cô lập dữ liệu
+            giữa các khách hàng (`AC-17`).
+          - Chuyển trạng thái theo đồ thị hợp lệ (`FR-D07`), ghi `order_status_history` (`FR-D11`).
+          - Hủy đơn (`POST /orders/{id}/cancel`, `AC-04`) và dọn đơn quá hạn TTL 15 phút
+            (`POST /orders/expire-overdue`, `AC-16`) kèm giải phóng giữ hàng bên Inventory.
+          - Đồng bộ nội bộ với Payment Service (`mark-paid`, `mark-failed`, `mark-refunded`).
+"""
+
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import logging
+from math import ceil
+import re
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from uuid import UUID, uuid4
+
+import httpx
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.deps import Actor
+from app.core.exceptions import AppError
+from app.models.order import (
+    Customer,
+    CustomerAddress,
+    Order,
+    OrderItem,
+    OrderStatusHistory,
+)
+from app.repositories.order_repository import OrderRepository
+from app.schemas.order import (
+    CustomerAddressCreate,
+    CustomerAddressResponse,
+    CustomerCreate,
+    CustomerListResponse,
+    CustomerResponse,
+    CustomerUpdate,
+    ExpireOverdueOrdersResponse,
+    InternalMarkFailedRequest,
+    InternalMarkPaidRequest,
+    InternalMarkRefundedRequest,
+    OrderCancelRequest,
+    OrderCreateRequest,
+    OrderDetailResponse,
+    OrderItemResponse,
+    OrderListResponse,
+    OrderStatusHistoryResponse,
+    OrderStatusUpdateRequest,
+    OrderSummaryResponse,
+)
+
+logger = logging.getLogger("order-service")
+
+TWO_PLACES = Decimal("0.01")
+ZERO_MONEY = Decimal("0.00")
+SYSTEM_ACTOR_ID = UUID("00000000-0000-0000-0000-000000000000")
+ORDER_CODE_SEQ_RE = re.compile(r"^ORD-\d{8}-(\d+)$")
+
+ALLOWED_STATUS_TRANSITIONS: Dict[str, set[str]] = {
+    "PENDING_PAYMENT": {"PAID", "CANCELLED", "EXPIRED"},
+    "PAID": {"PROCESSING", "COMPLETED", "CANCELLED"},
+    "PROCESSING": {"SHIPPING", "COMPLETED", "CANCELLED"},
+    "SHIPPING": {"COMPLETED", "CANCELLED"},
+    "COMPLETED": set(),
+    "CANCELLED": set(),
+    "EXPIRED": set(),
+}
+
+
+def _utc_now() -> datetime:
+    """Trả về thời điểm hiện tại theo múi giờ UTC."""
+    return datetime.now(timezone.utc)
+
+
+class OrderService:
+    """Dịch vụ nghiệp vụ quản lý khách hàng, đơn hàng POS/ONLINE và đồng bộ Saga."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> None:
+        self.session = session
+        self.repo = OrderRepository(session)
+        self._http_client = http_client
+
+    # =========================================================================
+    # HÀM HỖ TRỢ NỘI BỘ (DECIMAL, MAPPING DTO & GIAO TIẾP HTTP SOA)
+    # =========================================================================
+    @staticmethod
+    def _quantize_money(amount: Decimal) -> Decimal:
+        """Làm tròn tiền tệ VNĐ chính xác 2 chữ số thập phân (NUMERIC(14,2))."""
+        return Decimal(amount).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+    @staticmethod
+    def _build_inventory_idempotency_key(order_idempotency_key: str) -> str:
+        """Tạo khóa idempotency cho Inventory Service đảm bảo độ dài <= 100 ký tự."""
+        candidate = f"order-{order_idempotency_key}"
+        if len(candidate) <= 100:
+            return candidate
+        digest = hashlib.sha256(order_idempotency_key.encode("utf-8")).hexdigest()[:40]
+        return f"order-{digest}"
+
+    @staticmethod
+    def _to_customer_response(customer: Customer) -> CustomerResponse:
+        """Chuyển ORM `Customer` sang DTO kèm danh sách địa chỉ đã sắp xếp."""
+        addresses = sorted(
+            customer.addresses or [],
+            key=lambda a: (not a.is_default, a.created_at),
+        )
+        return CustomerResponse(
+            id=customer.id,
+            user_id=customer.user_id,
+            full_name=customer.full_name,
+            phone=customer.phone,
+            email=customer.email,
+            loyalty_points=customer.loyalty_points,
+            addresses=[CustomerAddressResponse.model_validate(a) for a in addresses],
+            created_at=customer.created_at,
+            updated_at=customer.updated_at,
+        )
+
+    @staticmethod
+    def _to_order_summary(order: Order) -> OrderSummaryResponse:
+        """Chuyển ORM `Order` sang `OrderSummaryResponse` (gồm `customer_user_id` cho Payment)."""
+        customer = order.customer
+        return OrderSummaryResponse(
+            id=order.id,
+            order_code=order.order_code,
+            customer_id=order.customer_id,
+            customer_user_id=customer.user_id if customer else None,
+            customer_name=customer.full_name if customer else None,
+            customer_phone=customer.phone if customer else None,
+            channel=order.channel,
+            status=order.status,
+            payment_status=order.payment_status,
+            subtotal=order.subtotal,
+            discount_amount=order.discount_amount,
+            shipping_fee=order.shipping_fee,
+            total_amount=order.total_amount,
+            shipping_address_snapshot=order.shipping_address_snapshot,
+            note=order.note,
+            idempotency_key=order.idempotency_key,
+            reservation_id=order.reservation_id,
+            created_by_staff_id=order.created_by_staff_id,
+            created_at=order.created_at,
+            updated_at=order.updated_at,
+        )
+
+    @classmethod
+    def _to_order_detail(cls, order: Order) -> OrderDetailResponse:
+        """Chuyển ORM `Order` sang `OrderDetailResponse` đầy đủ dòng hàng và lịch sử."""
+        summary = cls._to_order_summary(order)
+        history = sorted(
+            order.status_history or [],
+            key=lambda h: h.changed_at,
+        )
+        return OrderDetailResponse(
+            **summary.model_dump(),
+            items=[OrderItemResponse.model_validate(i) for i in (order.items or [])],
+            status_history=[
+                OrderStatusHistoryResponse.model_validate(h) for h in history
+            ],
+        )
+
+    @staticmethod
+    def _parse_upstream_error(resp: httpx.Response, default_code: str, default_msg: str) -> Tuple[str, str, Dict[str, Any]]:
+        """Trích xuất `{code, message, details}` từ phản hồi lỗi của service khác."""
+        try:
+            body = resp.json()
+        except ValueError:
+            return default_code, default_msg, {"raw": resp.text}
+
+        if isinstance(body, dict):
+            if "code" in body:
+                return (
+                    str(body.get("code") or default_code),
+                    str(body.get("message") or default_msg),
+                    body.get("details") if isinstance(body.get("details"), dict) else {},
+                )
+            detail = body.get("detail")
+            if isinstance(detail, dict) and "code" in detail:
+                return (
+                    str(detail.get("code") or default_code),
+                    str(detail.get("message") or default_msg),
+                    detail.get("details") if isinstance(detail.get("details"), dict) else {},
+                )
+        return default_code, default_msg, {}
+
+    def _service_headers(
+        self,
+        *,
+        actor_id: Optional[UUID] = None,
+        actor_role: Optional[str] = None,
+        request_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Xây dựng headers chuẩn cho giao tiếp REST nội bộ giữa các microservice."""
+        headers: Dict[str, str] = {"X-Internal-Key": settings.INTERNAL_API_KEY}
+        if actor_id is not None:
+            headers["X-User-Id"] = str(actor_id)
+        if actor_role:
+            headers["X-User-Role"] = actor_role
+        if request_id:
+            headers["X-Request-ID"] = request_id
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        return headers
+
+    async def _fetch_single_catalog_product(
+        self,
+        client: httpx.AsyncClient,
+        product_id: UUID,
+        headers: Dict[str, str],
+    ) -> Tuple[UUID, httpx.Response]:
+        """Gọi `GET /api/v1/catalog/products/{product_id}` để lấy thông tin snapshot."""
+        url = (
+            f"{settings.CATALOG_SERVICE_URL.rstrip('/')}"
+            f"{settings.API_V1_STR}/catalog/products/{product_id}"
+        )
+        try:
+            resp = await client.get(url, headers=headers)
+        except httpx.RequestError as exc:
+            raise AppError(
+                status_code=503,
+                code="CATALOG_SERVICE_UNAVAILABLE",
+                message="Không thể kết nối tới Catalog Service để lấy thông tin sản phẩm.",
+                details={"product_id": str(product_id), "reason": str(exc)},
+            ) from exc
+        return product_id, resp
+
+    async def fetch_catalog_products(
+        self,
+        product_ids: Iterable[UUID],
+        request_id: Optional[str] = None,
+    ) -> Dict[UUID, Dict[str, Any]]:
+        """
+        Gọi Catalog Service qua HTTP REST (SOA) để kiểm tra sản phẩm đang hoạt động
+        và lấy thông tin snapshot (`sku`, `name`, `unit`, `price`).
+        """
+        unique_ids = list(dict.fromkeys(product_ids))
+        if not unique_ids:
+            return {}
+
+        headers = self._service_headers(request_id=request_id)
+        if self._http_client is not None:
+            responses = await asyncio.gather(
+                *(
+                    self._fetch_single_catalog_product(self._http_client, pid, headers)
+                    for pid in unique_ids
+                )
+            )
+        else:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                responses = await asyncio.gather(
+                    *(
+                        self._fetch_single_catalog_product(client, pid, headers)
+                        for pid in unique_ids
+                    )
+                )
+
+        products: Dict[UUID, Dict[str, Any]] = {}
+        for pid, resp in responses:
+            if resp.status_code == 404:
+                raise AppError(
+                    status_code=404,
+                    code="PRODUCT_NOT_FOUND",
+                    message=f"Sản phẩm {pid} không tồn tại trong Catalog Service.",
+                    details={"product_id": str(pid)},
+                )
+            if resp.status_code == 422:
+                raise AppError(
+                    status_code=422,
+                    code="INVALID_PRODUCT_ID",
+                    message=f"Mã sản phẩm {pid} không hợp lệ.",
+                    details={"product_id": str(pid)},
+                )
+            if resp.status_code >= 500:
+                raise AppError(
+                    status_code=503,
+                    code="CATALOG_SERVICE_UNAVAILABLE",
+                    message="Catalog Service gặp sự cố khi tra cứu sản phẩm.",
+                    details={"product_id": str(pid), "upstream_status": resp.status_code},
+                )
+            if resp.status_code >= 400:
+                code, msg, details = self._parse_upstream_error(
+                    resp,
+                    "CATALOG_SERVICE_ERROR",
+                    "Không thể lấy thông tin sản phẩm từ Catalog Service.",
+                )
+                raise AppError(status_code=resp.status_code, code=code, message=msg, details=details)
+
+            data = resp.json()
+            product_status = str(data.get("status") or "ACTIVE").upper()
+            if product_status != "ACTIVE":
+                raise AppError(
+                    status_code=400,
+                    code="PRODUCT_NOT_AVAILABLE",
+                    message=f"Sản phẩm '{data.get('name', pid)}' hiện không ở trạng thái đang kinh doanh ({product_status}).",
+                    details={"product_id": str(pid), "status": product_status},
+                )
+            products[pid] = data
+
+        return products
+
+    async def _post_inventory(
+        self,
+        path: str,
+        *,
+        payload: Optional[Dict[str, Any]] = None,
+        actor_id: Optional[UUID] = None,
+        request_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> httpx.Response:
+        """Thực thi HTTP POST tới Inventory Service (:8003) kèm quyền dịch vụ nội bộ."""
+        url = f"{settings.INVENTORY_SERVICE_URL.rstrip('/')}{settings.API_V1_STR}/inventory{path}"
+        headers = self._service_headers(
+            actor_id=actor_id or SYSTEM_ACTOR_ID,
+            actor_role="MANAGER",
+            request_id=request_id,
+            idempotency_key=idempotency_key,
+        )
+        try:
+            if self._http_client is not None:
+                return await self._http_client.post(url, json=payload or {}, headers=headers)
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                return await client.post(url, json=payload or {}, headers=headers)
+        except httpx.RequestError as exc:
+            logger.error("Không thể kết nối Inventory Service tại %s: %s", url, exc)
+            raise AppError(
+                status_code=503,
+                code="INVENTORY_SERVICE_UNAVAILABLE",
+                message="Không thể kết nối tới Inventory Service. Vui lòng thử lại sau.",
+                details={"reason": str(exc)},
+            ) from exc
+
+    async def reserve_inventory(
+        self,
+        *,
+        order_id: UUID,
+        order_idempotency_key: str,
+        merged_items: List[Tuple[UUID, Decimal]],
+        actor_id: UUID,
+        request_id: Optional[str] = None,
+    ) -> UUID:
+        """Gọi Inventory Service giữ hàng theo nguyên tắc FEFO với TTL 15 phút."""
+        inv_idem_key = self._build_inventory_idempotency_key(order_idempotency_key)
+        payload = {
+            "order_id": str(order_id),
+            "idempotency_key": inv_idem_key,
+            "ttl_minutes": settings.ORDER_PAYMENT_TTL_MINUTES,
+            "items": [
+                {"product_id": str(pid), "quantity": f"{qty:.3f}"}
+                for pid, qty in merged_items
+            ],
+        }
+        resp = await self._post_inventory(
+            "/reservations",
+            payload=payload,
+            actor_id=actor_id,
+            request_id=request_id,
+            idempotency_key=inv_idem_key,
+        )
+
+        if resp.status_code in (400, 409):
+            code, msg, details = self._parse_upstream_error(
+                resp,
+                "INSUFFICIENT_STOCK",
+                "Số lượng tồn kho khả dụng không đủ.",
+            )
+            raise AppError(status_code=400, code=code, message=msg, details=details)
+
+        if resp.status_code >= 500:
+            raise AppError(
+                status_code=503,
+                code="INVENTORY_SERVICE_UNAVAILABLE",
+                message="Inventory Service gặp sự cố khi giữ hàng FEFO.",
+                details={"upstream_status": resp.status_code},
+            )
+
+        if resp.status_code >= 400:
+            code, msg, details = self._parse_upstream_error(
+                resp,
+                "INVENTORY_RESERVATION_ERROR",
+                "Không thể giữ hàng tại Inventory Service.",
+            )
+            raise AppError(status_code=resp.status_code, code=code, message=msg, details=details)
+
+        data = resp.json()
+        return UUID(str(data["id"]))
+
+    async def commit_inventory_reservation(
+        self,
+        reservation_id: UUID,
+        *,
+        actor_id: Optional[UUID] = None,
+        request_id: Optional[str] = None,
+    ) -> None:
+        """Gọi Inventory Service chốt xuất kho FEFO (chuyển COMMITTED và ghi `SALE_OUT`)."""
+        resp = await self._post_inventory(
+            f"/reservations/{reservation_id}/commit",
+            actor_id=actor_id or SYSTEM_ACTOR_ID,
+            request_id=request_id,
+        )
+        if resp.status_code >= 500:
+            raise AppError(
+                status_code=503,
+                code="INVENTORY_SERVICE_UNAVAILABLE",
+                message="Inventory Service gặp sự cố khi chốt xuất kho.",
+                details={"reservation_id": str(reservation_id)},
+            )
+        if resp.status_code >= 400:
+            code, msg, details = self._parse_upstream_error(
+                resp,
+                "INVENTORY_COMMIT_FAILED",
+                "Không thể xác nhận xuất kho cho phiếu giữ hàng của đơn.",
+            )
+            raise AppError(status_code=resp.status_code, code=code, message=msg, details=details)
+
+    async def release_inventory_reservation(
+        self,
+        reservation_id: UUID,
+        *,
+        actor_id: Optional[UUID] = None,
+        request_id: Optional[str] = None,
+    ) -> None:
+        """
+        Gọi Inventory Service giải phóng tồn kho đang giữ (`RELEASED`).
+        Nếu phiếu giữ hàng bên kho đã tự hết hạn hoặc đã release trước đó, ghi log và bỏ qua êm.
+        """
+        resp = await self._post_inventory(
+            f"/reservations/{reservation_id}/release",
+            actor_id=actor_id or SYSTEM_ACTOR_ID,
+            request_id=request_id,
+        )
+        if resp.status_code == 200:
+            return
+        if resp.status_code == 404:
+            logger.warning("Không tìm thấy reservation %s khi giải phóng kho", reservation_id)
+            return
+        if resp.status_code in (400, 409):
+            code, msg, _ = self._parse_upstream_error(
+                resp,
+                "INVALID_RESERVATION_STATUS",
+                "Không thể giải phóng phiếu giữ hàng.",
+            )
+            if code == "INVALID_RESERVATION_STATUS":
+                logger.info(
+                    "Bỏ qua giải phóng reservation %s vì trạng thái kho đã thay đổi: %s",
+                    reservation_id,
+                    msg,
+                )
+                return
+            raise AppError(status_code=resp.status_code, code=code, message=msg)
+        if resp.status_code >= 500:
+            raise AppError(
+                status_code=503,
+                code="INVENTORY_SERVICE_UNAVAILABLE",
+                message="Inventory Service gặp sự cố khi giải phóng giữ hàng.",
+                details={"reservation_id": str(reservation_id)},
+            )
+
+    async def _generate_next_order_code(self, now: datetime, offset: int = 0) -> str:
+        """Sinh mã đơn hàng tuần tự theo ngày dạng `ORD-YYYYMMDD-NNNN`."""
+        prefix = f"ORD-{now.strftime('%Y%m%d')}-"
+        existing = await self.repo.list_order_codes_by_prefix(prefix)
+        max_seq = 0
+        for code in existing:
+            match = ORDER_CODE_SEQ_RE.match(code.upper())
+            if match:
+                max_seq = max(max_seq, int(match.group(1)))
+        return f"{prefix}{max_seq + 1 + offset:04d}"
+
+    # =========================================================================
+    # 1. NGHIỆP VỤ KHÁCH HÀNG & ĐỊA CHỈ (CUSTOMERS - FR-D04)
+    # =========================================================================
+    async def list_customers(
+        self,
+        *,
+        actor: Actor,
+        search: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> CustomerListResponse:
+        """Tra cứu danh sách khách hàng; CUSTOMER chỉ thấy hồ sơ gắn `user_id` của mình."""
+        filter_user_id = actor.id if actor.role == "CUSTOMER" else None
+        customers, total = await self.repo.list_customers(
+            search=search,
+            user_id=filter_user_id,
+            page=page,
+            limit=limit,
+        )
+        pages = ceil(total / limit) if total > 0 and limit > 0 else 0
+        return CustomerListResponse(
+            items=[self._to_customer_response(c) for c in customers],
+            total=total,
+            page=page,
+            limit=limit,
+            pages=pages,
+        )
+
+    async def get_customer(self, customer_id: UUID, actor: Actor) -> CustomerResponse:
+        """Xem chi tiết hồ sơ khách hàng kèm sổ địa chỉ."""
+        customer = await self.repo.get_customer_by_id(customer_id)
+        if not customer:
+            raise AppError(
+                status_code=404,
+                code="CUSTOMER_NOT_FOUND",
+                message=f"Không tìm thấy khách hàng {customer_id}.",
+                details={"customer_id": str(customer_id)},
+            )
+        if actor.role == "CUSTOMER" and customer.user_id != actor.id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn chỉ được phép xem hồ sơ khách hàng của chính mình.",
+            )
+        return self._to_customer_response(customer)
+
+    async def create_customer(
+        self, payload: CustomerCreate, actor: Actor
+    ) -> CustomerResponse:
+        """
+        Tạo hồ sơ khách hàng mới (FR-D04).
+        Kiểm tra trùng số điện thoại trả `409 PHONE_ALREADY_EXISTS`.
+        """
+        if payload.phone:
+            existing_phone = await self.repo.get_customer_by_phone(payload.phone)
+            if existing_phone:
+                raise AppError(
+                    status_code=409,
+                    code="PHONE_ALREADY_EXISTS",
+                    message=f"Số điện thoại '{payload.phone}' đã được đăng ký cho khách hàng khác.",
+                    details={"phone": payload.phone},
+                )
+
+        linked_user_id = actor.id if actor.role == "CUSTOMER" else payload.user_id
+        if linked_user_id is not None:
+            existing_user = await self.repo.get_customer_by_user_id(linked_user_id)
+            if existing_user:
+                raise AppError(
+                    status_code=409,
+                    code="CUSTOMER_USER_EXISTS",
+                    message="Tài khoản người dùng này đã có hồ sơ khách hàng.",
+                    details={"user_id": str(linked_user_id)},
+                )
+
+        customer = Customer(
+            user_id=linked_user_id,
+            full_name=payload.full_name,
+            phone=payload.phone,
+            email=payload.email,
+        )
+        self.repo.add_customer(customer)
+
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise AppError(
+                status_code=409,
+                code="PHONE_ALREADY_EXISTS",
+                message="Số điện thoại hoặc user_id khách hàng đã tồn tại.",
+                details={"phone": payload.phone},
+            ) from exc
+
+        created = await self.repo.get_customer_by_id(customer.id)
+        return self._to_customer_response(created or customer)
+
+    async def update_customer(
+        self, customer_id: UUID, payload: CustomerUpdate, actor: Actor
+    ) -> CustomerResponse:
+        """Cập nhật thông tin khách hàng; kiểm tra trùng số điện thoại trả 409."""
+        customer = await self.repo.get_customer_by_id(customer_id)
+        if not customer:
+            raise AppError(
+                status_code=404,
+                code="CUSTOMER_NOT_FOUND",
+                message=f"Không tìm thấy khách hàng {customer_id}.",
+            )
+        if actor.role == "CUSTOMER" and customer.user_id != actor.id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn không có quyền chỉnh sửa hồ sơ của khách hàng khác.",
+            )
+
+        updates = payload.model_dump(exclude_unset=True)
+        new_phone = updates.get("phone")
+        if new_phone and new_phone != customer.phone:
+            collision = await self.repo.get_customer_by_phone(new_phone)
+            if collision and collision.id != customer.id:
+                raise AppError(
+                    status_code=409,
+                    code="PHONE_ALREADY_EXISTS",
+                    message=f"Số điện thoại '{new_phone}' đã thuộc về khách hàng khác.",
+                    details={"phone": new_phone},
+                )
+
+        for field_name, field_value in updates.items():
+            setattr(customer, field_name, field_value)
+        customer.updated_at = _utc_now()
+
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise AppError(
+                status_code=409,
+                code="PHONE_ALREADY_EXISTS",
+                message="Số điện thoại bị trùng lặp.",
+                details={"phone": new_phone},
+            ) from exc
+
+        updated = await self.repo.get_customer_by_id(customer.id)
+        return self._to_customer_response(updated or customer)
+
+    async def list_customer_addresses(
+        self, customer_id: UUID, actor: Actor
+    ) -> List[CustomerAddressResponse]:
+        """Lấy danh sách sổ địa chỉ của một khách hàng."""
+        customer = await self.repo.get_customer_by_id(customer_id)
+        if not customer:
+            raise AppError(
+                status_code=404,
+                code="CUSTOMER_NOT_FOUND",
+                message=f"Không tìm thấy khách hàng {customer_id}.",
+            )
+        if actor.role == "CUSTOMER" and customer.user_id != actor.id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn chỉ được phép xem địa chỉ của chính mình.",
+            )
+        addresses = await self.repo.list_customer_addresses(customer_id)
+        return [CustomerAddressResponse.model_validate(a) for a in addresses]
+
+    async def add_customer_address(
+        self,
+        customer_id: UUID,
+        payload: CustomerAddressCreate,
+        actor: Actor,
+    ) -> CustomerAddressResponse:
+        """Thêm mới địa chỉ giao hàng cho khách hàng; hỗ trợ tự động chuyển cờ `is_default`."""
+        customer = await self.repo.get_customer_by_id(customer_id)
+        if not customer:
+            raise AppError(
+                status_code=404,
+                code="CUSTOMER_NOT_FOUND",
+                message=f"Không tìm thấy khách hàng {customer_id}.",
+            )
+        if actor.role == "CUSTOMER" and customer.user_id != actor.id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn chỉ được phép thêm địa chỉ cho tài khoản của chính mình.",
+            )
+
+        if payload.is_default:
+            await self.repo.clear_default_addresses(customer_id)
+
+        address = CustomerAddress(
+            customer_id=customer_id,
+            recipient_name=payload.recipient_name,
+            recipient_phone=payload.recipient_phone,
+            address_line=payload.address_line,
+            ward=payload.ward,
+            district=payload.district,
+            city=payload.city,
+            is_default=payload.is_default,
+        )
+        self.repo.add_customer_address(address)
+        await self.session.commit()
+        await self.session.refresh(address)
+        return CustomerAddressResponse.model_validate(address)
+
+    # =========================================================================
+    # 2. NGHIỆP VỤ TẠO ĐƠN POS / ONLINE, SNAPSHOT CATALOG & GIỮ KHO FEFO
+    # =========================================================================
+    async def _resolve_customer_for_order(
+        self, payload: OrderCreateRequest, actor: Actor
+    ) -> Optional[UUID]:
+        """Xác định `customer_id` hợp lệ khi tạo đơn (hỗ trợ khách lẻ POS và auto-link ONLINE)."""
+        if actor.role == "CUSTOMER":
+            if payload.customer_id is not None:
+                customer = await self.repo.get_customer_by_id(payload.customer_id)
+                if not customer:
+                    raise AppError(
+                        status_code=404,
+                        code="CUSTOMER_NOT_FOUND",
+                        message=f"Không tìm thấy khách hàng {payload.customer_id}.",
+                    )
+                if customer.user_id != actor.id:
+                    raise AppError(
+                        status_code=403,
+                        code="FORBIDDEN",
+                        message="Bạn không thể tạo đơn hàng thay cho khách hàng khác.",
+                    )
+                return customer.id
+
+            customer = await self.repo.get_customer_by_user_id(actor.id)
+            if customer:
+                return customer.id
+
+            new_customer = Customer(
+                user_id=actor.id,
+                full_name="Khách hàng trực tuyến",
+            )
+            self.repo.add_customer(new_customer)
+            await self.session.flush()
+            return new_customer.id
+
+        if payload.customer_id is None:
+            return None
+
+        customer = await self.repo.get_customer_by_id(payload.customer_id)
+        if not customer:
+            raise AppError(
+                status_code=404,
+                code="CUSTOMER_NOT_FOUND",
+                message=f"Không tìm thấy khách hàng {payload.customer_id}.",
+                details={"customer_id": str(payload.customer_id)},
+            )
+        return customer.id
+
+    async def create_order(
+        self,
+        payload: OrderCreateRequest,
+        *,
+        actor: Actor,
+        header_idempotency_key: Optional[str] = None,
+        request_id: Optional[str] = None,
+    ) -> OrderDetailResponse:
+        """
+        Tạo đơn hàng POS hoặc ONLINE (FR-D01..D03, BR-06..08, AC-02, AC-03, AC-05, AC-12):
+        1. Kiểm tra kênh hợp lệ theo vai trò (`CUSTOMER` chỉ được tạo `ONLINE`).
+        2. Kiểm tra `Idempotency-Key` (trùng trả lại đơn cũ, không giữ kho 2 lần).
+        3. Gọi Catalog Service lấy snapshot (`sku`, `name`, `unit`, `price`).
+        4. Gọi Inventory Service giữ hàng FEFO (thiếu hàng trả `400 INSUFFICIENT_STOCK` và KHÔNG lưu đơn).
+        5. Lưu `orders`, `order_items` (snapshot) và `order_status_history`.
+        """
+        if actor.role == "CUSTOMER" and payload.channel != "ONLINE":
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Khách hàng chỉ được phép tạo đơn đặt hàng trực tuyến (ONLINE).",
+            )
+
+        idem_key = (header_idempotency_key or payload.idempotency_key or "").strip()
+        if not idem_key:
+            raise AppError(
+                status_code=400,
+                code="MISSING_IDEMPOTENCY_KEY",
+                message="Yêu cầu header Idempotency-Key hoặc trường idempotency_key để chống tạo đơn trùng.",
+            )
+        if len(idem_key) > 100:
+            raise AppError(
+                status_code=422,
+                code="INVALID_IDEMPOTENCY_KEY",
+                message="Idempotency-Key không được vượt quá 100 ký tự.",
+            )
+
+        existing = await self.repo.get_order_by_idempotency_key(idem_key)
+        if existing:
+            if actor.role == "CUSTOMER" and (
+                existing.customer is None or existing.customer.user_id != actor.id
+            ):
+                raise AppError(
+                    status_code=403,
+                    code="FORBIDDEN",
+                    message="Idempotency-Key đã được sử dụng cho đơn hàng khác.",
+                )
+            return self._to_order_detail(existing)
+
+        resolved_customer_id = await self._resolve_customer_for_order(payload, actor)
+
+        catalog_map = await self.fetch_catalog_products(
+            (item.product_id for item in payload.items),
+            request_id=request_id,
+        )
+
+        # Tính snapshot từng dòng bằng Decimal & gom tổng số lượng theo product_id để giữ kho
+        merged_quantities: Dict[UUID, Decimal] = {}
+        order_items_models: List[OrderItem] = []
+        subtotal = ZERO_MONEY
+
+        for req_item in payload.items:
+            product_data = catalog_map[req_item.product_id]
+            unit_price = self._quantize_money(Decimal(str(product_data["price"])))
+            line_total = self._quantize_money(req_item.quantity * unit_price)
+            subtotal += line_total
+
+            merged_quantities[req_item.product_id] = (
+                merged_quantities.get(req_item.product_id, Decimal("0.000"))
+                + req_item.quantity
+            )
+
+            order_items_models.append(
+                OrderItem(
+                    product_id=req_item.product_id,
+                    product_sku_snapshot=str(product_data["sku"]),
+                    product_name_snapshot=str(product_data["name"]),
+                    unit_snapshot=str(product_data.get("unit") or "kg"),
+                    quantity=req_item.quantity,
+                    unit_price_snapshot=unit_price,
+                    line_total=line_total,
+                )
+            )
+
+        subtotal = self._quantize_money(subtotal)
+        discount_amount = self._quantize_money(payload.discount_amount)
+        shipping_fee = self._quantize_money(payload.shipping_fee)
+
+        if discount_amount > subtotal + shipping_fee:
+            raise AppError(
+                status_code=400,
+                code="INVALID_DISCOUNT_AMOUNT",
+                message="Số tiền giảm giá không được vượt quá tổng tiền hàng và phí giao hàng.",
+                details={
+                    "subtotal": f"{subtotal:.2f}",
+                    "discount_amount": f"{discount_amount:.2f}",
+                },
+            )
+
+        total_amount = self._quantize_money(subtotal - discount_amount + shipping_fee)
+        order_id = uuid4()
+
+        # Gọi Inventory Service giữ hàng FEFO trước khi lưu đơn hàng
+        reservation_id = await self.reserve_inventory(
+            order_id=order_id,
+            order_idempotency_key=idem_key,
+            merged_items=list(merged_quantities.items()),
+            actor_id=actor.id,
+            request_id=request_id,
+        )
+
+        now = _utc_now()
+        created_by_staff_id = (
+            actor.id if actor.role in ("STAFF", "MANAGER", "ADMIN") else None
+        )
+
+        saved_order: Optional[Order] = None
+        for attempt in range(5):
+            order_code = await self._generate_next_order_code(now, offset=attempt)
+            if attempt >= 4:
+                order_code = f"ORD-{now.strftime('%Y%m%d')}-{uuid4().hex[:6].upper()}"
+
+            order = Order(
+                id=order_id,
+                order_code=order_code,
+                customer_id=resolved_customer_id,
+                channel=payload.channel,
+                status="PENDING_PAYMENT",
+                payment_status="UNPAID",
+                subtotal=subtotal,
+                discount_amount=discount_amount,
+                shipping_fee=shipping_fee,
+                total_amount=total_amount,
+                shipping_address_snapshot=payload.shipping_address_snapshot,
+                note=payload.note,
+                idempotency_key=idem_key,
+                reservation_id=reservation_id,
+                created_by_staff_id=created_by_staff_id,
+            )
+            order.items = [
+                OrderItem(
+                    product_id=m.product_id,
+                    product_sku_snapshot=m.product_sku_snapshot,
+                    product_name_snapshot=m.product_name_snapshot,
+                    unit_snapshot=m.unit_snapshot,
+                    quantity=m.quantity,
+                    unit_price_snapshot=m.unit_price_snapshot,
+                    line_total=m.line_total,
+                )
+                for m in order_items_models
+            ]
+            order.status_history = [
+                OrderStatusHistory(
+                    old_status=None,
+                    new_status="PENDING_PAYMENT",
+                    note=payload.note or f"Khởi tạo đơn hàng kênh {payload.channel}",
+                    changed_by_user_id=actor.id,
+                )
+            ]
+
+            try:
+                async with self.session.begin_nested():
+                    self.repo.add_order(order)
+                    await self.session.flush()
+                saved_order = order
+                break
+            except IntegrityError:
+                # Phân biệt trùng idempotency_key đồng thời với va chạm mã đơn order_code
+                concurrent = await self.repo.get_order_by_idempotency_key(idem_key)
+                if concurrent is not None:
+                    await self.session.rollback()
+                    return self._to_order_detail(concurrent)
+                continue
+
+        if saved_order is None:
+            await self.session.rollback()
+            await self.release_inventory_reservation(
+                reservation_id, actor_id=actor.id, request_id=request_id
+            )
+            raise AppError(
+                status_code=500,
+                code="ORDER_CREATE_FAILED",
+                message="Không thể sinh mã đơn hàng duy nhất. Vui lòng thử lại.",
+            )
+
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            concurrent = await self.repo.get_order_by_idempotency_key(idem_key)
+            if concurrent is not None:
+                return self._to_order_detail(concurrent)
+            await self.release_inventory_reservation(
+                reservation_id, actor_id=actor.id, request_id=request_id
+            )
+            raise
+        except Exception:
+            await self.session.rollback()
+            await self.release_inventory_reservation(
+                reservation_id, actor_id=actor.id, request_id=request_id
+            )
+            raise
+
+        created = await self.repo.get_order_by_id(saved_order.id)
+        return self._to_order_detail(created or saved_order)
+
+    # =========================================================================
+    # 3. TRA CỨU DANH SÁCH, CHI TIẾT & LỊCH SỬ ĐƠN HÀNG (FR-D05, D06, D11, AC-17)
+    # =========================================================================
+    async def list_orders(
+        self,
+        *,
+        actor: Actor,
+        channel: Optional[str] = None,
+        status: Optional[str] = None,
+        payment_status: Optional[str] = None,
+        customer_id: Optional[UUID] = None,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> OrderListResponse:
+        """Lấy danh sách đơn hàng; CUSTOMER chỉ xem được các đơn thuộc về mình."""
+        if from_date and to_date and from_date > to_date:
+            raise AppError(
+                status_code=422,
+                code="INVALID_DATE_RANGE",
+                message="Ngày bắt đầu (from_date) không được lớn hơn ngày kết thúc (to_date).",
+            )
+
+        customer_user_id = actor.id if actor.role == "CUSTOMER" else None
+        orders, total = await self.repo.list_orders(
+            channel=channel,
+            status=status,
+            payment_status=payment_status,
+            customer_id=customer_id,
+            customer_user_id=customer_user_id,
+            from_date=from_date,
+            to_date=to_date,
+            search=search,
+            page=page,
+            limit=limit,
+        )
+        pages = ceil(total / limit) if total > 0 and limit > 0 else 0
+        return OrderListResponse(
+            items=[self._to_order_summary(o) for o in orders],
+            total=total,
+            page=page,
+            limit=limit,
+            pages=pages,
+        )
+
+    async def get_order(self, order_id: UUID, actor: Actor) -> OrderDetailResponse:
+        """Xem chi tiết đơn hàng; chặn CUSTOMER xem đơn của người khác (`403`, AC-17)."""
+        order = await self.repo.get_order_by_id(order_id)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+                details={"order_id": str(order_id)},
+            )
+        if actor.role == "CUSTOMER" and (
+            order.customer is None or order.customer.user_id != actor.id
+        ):
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn không có quyền xem đơn hàng của khách hàng khác.",
+            )
+        return self._to_order_detail(order)
+
+    async def get_order_history(
+        self, order_id: UUID, actor: Actor
+    ) -> List[OrderStatusHistoryResponse]:
+        """Lấy lịch sử chuyển trạng thái của đơn hàng (kiểm tra quyền sở hữu với CUSTOMER)."""
+        order = await self.repo.get_order_by_id(order_id)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+        if actor.role == "CUSTOMER" and (
+            order.customer is None or order.customer.user_id != actor.id
+        ):
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn không có quyền xem lịch sử đơn hàng của khách hàng khác.",
+            )
+        history = await self.repo.list_order_history(order_id)
+        return [OrderStatusHistoryResponse.model_validate(h) for h in history]
+
+    # =========================================================================
+    # 4. CHUYỂN TRẠNG THÁI, HỦY ĐƠN & DỌN ĐƠN QUÁ HẠN TTL (FR-D07..D09, D11)
+    # =========================================================================
+    async def update_order_status(
+        self,
+        order_id: UUID,
+        payload: OrderStatusUpdateRequest,
+        *,
+        actor: Actor,
+        request_id: Optional[str] = None,
+    ) -> OrderDetailResponse:
+        """
+        Chuyển trạng thái đơn hàng theo đồ thị hợp lệ (FR-D07) và ghi `order_status_history`.
+        Sai luồng chuyển trạng thái trả về `400 INVALID_STATUS_TRANSITION`.
+        """
+        order = await self.repo.get_order_by_id(order_id, for_update=True)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+
+        current_status = order.status
+        target_status = payload.status
+        allowed_targets = ALLOWED_STATUS_TRANSITIONS.get(current_status, set())
+
+        if target_status not in allowed_targets:
+            raise AppError(
+                status_code=400,
+                code="INVALID_STATUS_TRANSITION",
+                message=f"Không thể chuyển trạng thái đơn {order.order_code} từ {current_status} sang {target_status}.",
+                details={
+                    "current_status": current_status,
+                    "target_status": target_status,
+                    "allowed_targets": sorted(allowed_targets),
+                },
+            )
+
+        if target_status == "PAID" and order.payment_status != "PAID":
+            if order.reservation_id is not None:
+                await self.commit_inventory_reservation(
+                    order.reservation_id, actor_id=actor.id, request_id=request_id
+                )
+            order.payment_status = "PAID"
+        elif target_status in ("CANCELLED", "EXPIRED") and order.payment_status != "PAID":
+            if order.reservation_id is not None:
+                await self.release_inventory_reservation(
+                    order.reservation_id, actor_id=actor.id, request_id=request_id
+                )
+
+        order.status = target_status
+        order.updated_at = _utc_now()
+        self.repo.add_status_history(
+            OrderStatusHistory(
+                order_id=order.id,
+                old_status=current_status,
+                new_status=target_status,
+                note=payload.note or f"Chuyển trạng thái sang {target_status}",
+                changed_by_user_id=actor.id,
+            )
+        )
+        await self.session.commit()
+
+        updated = await self.repo.get_order_by_id(order.id)
+        return self._to_order_detail(updated or order)
+
+    async def cancel_order(
+        self,
+        order_id: UUID,
+        payload: OrderCancelRequest,
+        *,
+        actor: Actor,
+        request_id: Optional[str] = None,
+    ) -> OrderDetailResponse:
+        """
+        Hủy đơn hàng (FR-D08, AC-04):
+        - CUSTOMER chỉ hủy được đơn của chính mình khi đang `PENDING_PAYMENT`.
+        - Giải phóng reservation bên Inventory (nếu chưa thanh toán/commit) và ghi lý do vào lịch sử.
+        """
+        order = await self.repo.get_order_by_id(order_id, for_update=True)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+
+        if actor.role == "CUSTOMER":
+            if order.customer is None or order.customer.user_id != actor.id:
+                raise AppError(
+                    status_code=403,
+                    code="FORBIDDEN",
+                    message="Bạn không có quyền hủy đơn hàng của khách hàng khác.",
+                )
+            if order.status != "PENDING_PAYMENT" or order.payment_status == "PAID":
+                raise AppError(
+                    status_code=400,
+                    code="INVALID_STATUS_TRANSITION",
+                    message="Khách hàng chỉ có thể hủy đơn khi đơn đang ở trạng thái chờ thanh toán.",
+                    details={"status": order.status, "payment_status": order.payment_status},
+                )
+        else:
+            if order.status in ("COMPLETED", "CANCELLED", "EXPIRED"):
+                raise AppError(
+                    status_code=400,
+                    code="INVALID_STATUS_TRANSITION",
+                    message=f"Đơn hàng {order.order_code} đang ở trạng thái {order.status}, không thể hủy.",
+                    details={"status": order.status},
+                )
+
+        if order.reservation_id is not None and order.payment_status != "PAID":
+            await self.release_inventory_reservation(
+                order.reservation_id, actor_id=actor.id, request_id=request_id
+            )
+
+        previous_status = order.status
+        order.status = "CANCELLED"
+        order.updated_at = _utc_now()
+        self.repo.add_status_history(
+            OrderStatusHistory(
+                order_id=order.id,
+                old_status=previous_status,
+                new_status="CANCELLED",
+                note=payload.reason,
+                changed_by_user_id=actor.id,
+            )
+        )
+        await self.session.commit()
+
+        updated = await self.repo.get_order_by_id(order.id)
+        return self._to_order_detail(updated or order)
+
+    async def expire_overdue_orders(
+        self,
+        *,
+        actor_id: Optional[UUID] = None,
+        request_id: Optional[str] = None,
+    ) -> ExpireOverdueOrdersResponse:
+        """
+        Quét các đơn `PENDING_PAYMENT` quá hạn TTL (mặc định 15 phút), giải phóng giữ hàng
+        bên Inventory Service và chuyển sang trạng thái `EXPIRED` (FR-D09, AC-16).
+        """
+        now = _utc_now()
+        cutoff = now - timedelta(minutes=settings.ORDER_PAYMENT_TTL_MINUTES)
+        overdue_orders = await self.repo.get_overdue_pending_orders(cutoff)
+
+        expired_ids: List[UUID] = []
+        for order in overdue_orders:
+            if order.reservation_id is not None and order.payment_status != "PAID":
+                try:
+                    await self.release_inventory_reservation(
+                        order.reservation_id,
+                        actor_id=actor_id or SYSTEM_ACTOR_ID,
+                        request_id=request_id,
+                    )
+                except AppError as exc:
+                    logger.warning(
+                        "Không thể giải phóng kho cho đơn quá hạn %s: %s",
+                        order.order_code,
+                        exc.message,
+                    )
+                    continue
+
+            previous_status = order.status
+            order.status = "EXPIRED"
+            order.updated_at = now
+            self.repo.add_status_history(
+                OrderStatusHistory(
+                    order_id=order.id,
+                    old_status=previous_status,
+                    new_status="EXPIRED",
+                    note=f"Tự động hủy do quá hạn thanh toán ({settings.ORDER_PAYMENT_TTL_MINUTES} phút)",
+                    changed_by_user_id=actor_id,
+                )
+            )
+            expired_ids.append(order.id)
+
+        if expired_ids:
+            await self.session.commit()
+
+        return ExpireOverdueOrdersResponse(
+            expired_count=len(expired_ids),
+            expired_order_ids=expired_ids,
+        )
+
+    # =========================================================================
+    # 5. ĐỒNG BỘ NỘI BỘ ORDER <-> PAYMENT (MỤC 2.8)
+    # =========================================================================
+    async def get_order_internal(self, order_id: UUID) -> OrderDetailResponse:
+        """Tra cứu chi tiết đơn hàng phục vụ Payment Service kiểm tra số tiền và chủ sở hữu."""
+        order = await self.repo.get_order_by_id(order_id)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+        return self._to_order_detail(order)
+
+    async def mark_order_paid(
+        self,
+        order_id: UUID,
+        payload: InternalMarkPaidRequest,
+        *,
+        request_id: Optional[str] = None,
+    ) -> OrderDetailResponse:
+        """
+        Payment Service gọi khi thanh toán `SUCCEEDED`:
+        - Idempotent nếu đơn đã `PAID`.
+        - Gọi Inventory `/reservations/{id}/commit` để trừ tồn kho FEFO & ghi `SALE_OUT`.
+        - Đặt `payment_status = "PAID"`, `status = "PAID"` và ghi `order_status_history`.
+        """
+        order = await self.repo.get_order_by_id(order_id, for_update=True)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+
+        if order.payment_status == "PAID":
+            return self._to_order_detail(order)
+
+        if order.status in ("CANCELLED", "EXPIRED"):
+            raise AppError(
+                status_code=409,
+                code="ORDER_NOT_PAYABLE",
+                message=f"Đơn hàng {order.order_code} đang ở trạng thái {order.status}, không thể xác nhận thanh toán.",
+                details={"status": order.status, "payment_status": order.payment_status},
+            )
+
+        if order.reservation_id is not None:
+            await self.commit_inventory_reservation(
+                order.reservation_id,
+                actor_id=payload.performed_by_user_id or SYSTEM_ACTOR_ID,
+                request_id=request_id,
+            )
+
+        previous_status = order.status
+        order.payment_status = "PAID"
+        if order.status == "PENDING_PAYMENT":
+            order.status = "PAID"
+        order.updated_at = _utc_now()
+
+        note_parts = [
+            f"Thanh toán thành công ({payload.method})",
+            f"payment_id={payload.payment_id}",
+            f"số tiền={self._quantize_money(payload.amount):.2f}",
+        ]
+        if payload.provider_transaction_id:
+            note_parts.append(f"mã GD={payload.provider_transaction_id}")
+
+        self.repo.add_status_history(
+            OrderStatusHistory(
+                order_id=order.id,
+                old_status=previous_status,
+                new_status=order.status,
+                note="; ".join(note_parts),
+                changed_by_user_id=payload.performed_by_user_id,
+            )
+        )
+        await self.session.commit()
+
+        updated = await self.repo.get_order_by_id(order.id)
+        return self._to_order_detail(updated or order)
+
+    async def mark_order_failed(
+        self,
+        order_id: UUID,
+        payload: InternalMarkFailedRequest,
+        *,
+        request_id: Optional[str] = None,
+    ) -> OrderDetailResponse:
+        """
+        Payment Service gọi khi thanh toán `FAILED`:
+        - Chặn nếu đơn đã `PAID` (`409 ORDER_ALREADY_PAID`).
+        - Idempotent nếu đơn đã `FAILED`.
+        - Giải phóng reservation bên Inventory và chuyển đơn sang `CANCELLED`.
+        """
+        order = await self.repo.get_order_by_id(order_id, for_update=True)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+
+        if order.payment_status == "PAID":
+            raise AppError(
+                status_code=409,
+                code="ORDER_ALREADY_PAID",
+                message=f"Đơn hàng {order.order_code} đã thanh toán thành công, không thể đánh dấu thất bại.",
+            )
+
+        if order.payment_status == "FAILED" and order.status == "CANCELLED":
+            return self._to_order_detail(order)
+
+        if order.reservation_id is not None:
+            await self.release_inventory_reservation(
+                order.reservation_id,
+                actor_id=payload.performed_by_user_id or SYSTEM_ACTOR_ID,
+                request_id=request_id,
+            )
+
+        previous_status = order.status
+        order.payment_status = "FAILED"
+        if order.status == "PENDING_PAYMENT":
+            order.status = "CANCELLED"
+        order.updated_at = _utc_now()
+
+        self.repo.add_status_history(
+            OrderStatusHistory(
+                order_id=order.id,
+                old_status=previous_status,
+                new_status=order.status,
+                note=f"Thanh toán thất bại (payment_id={payload.payment_id}): {payload.reason}",
+                changed_by_user_id=payload.performed_by_user_id,
+            )
+        )
+        await self.session.commit()
+
+        updated = await self.repo.get_order_by_id(order.id)
+        return self._to_order_detail(updated or order)
+
+    async def mark_order_refunded(
+        self,
+        order_id: UUID,
+        payload: InternalMarkRefundedRequest,
+    ) -> OrderDetailResponse:
+        """Payment Service gọi khi đơn được hoàn tiền toàn phần."""
+        order = await self.repo.get_order_by_id(order_id, for_update=True)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+
+        if order.payment_status == "REFUNDED":
+            return self._to_order_detail(order)
+
+        previous_status = order.status
+        order.payment_status = "REFUNDED"
+        order.updated_at = _utc_now()
+
+        self.repo.add_status_history(
+            OrderStatusHistory(
+                order_id=order.id,
+                old_status=previous_status,
+                new_status=order.status,
+                note=(
+                    f"Hoàn tiền đơn hàng (payment_id={payload.payment_id}, "
+                    f"refund_id={payload.refund_id}, số tiền={self._quantize_money(payload.amount):.2f}): "
+                    f"{payload.reason}"
+                ),
+                changed_by_user_id=payload.performed_by_user_id,
+            )
+        )
+        await self.session.commit()
+
+        updated = await self.repo.get_order_by_id(order.id)
+        return self._to_order_detail(updated or order)
