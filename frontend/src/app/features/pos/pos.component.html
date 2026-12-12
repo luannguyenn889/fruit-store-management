@@ -301,7 +301,7 @@
      MODAL 1: TẠO NHANH KHÁCH HÀNG MỚI
      ========================================================================= -->
 @if (showCustomerModal()) {
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cust-modal-title">
+  <div class="modal-backdrop no-print" role="dialog" aria-modal="true" aria-labelledby="cust-modal-title">
     <div class="modal-panel">
       <div class="modal-header">
         <h3 id="cust-modal-title" class="modal-title">Thêm khách hàng mới</h3>
@@ -366,7 +366,7 @@
      ========================================================================= -->
 @if (showPaymentModal() && activeOrder(); as order) {
   @if (activePayment(); as payment) {
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="modal-backdrop no-print" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
       <div class="modal-panel">
         <div class="modal-header">
           <h3 id="qr-modal-title" class="modal-title">
@@ -428,7 +428,7 @@
      MODAL 3: HÓA ĐƠN BÁN LẺ KHỔ K80 (80mm) + WINDOW.PRINT()
      ========================================================================= -->
 @if (showReceiptModal() && receiptOrder(); as order) {
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
+  <div class="modal-backdrop receipt-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
     <div class="modal-panel receipt-modal-panel">
       <div class="modal-header no-print">
         <h3 id="receipt-modal-title" class="modal-title">Hóa đơn bán lẻ POS (Khổ K80)</h3>

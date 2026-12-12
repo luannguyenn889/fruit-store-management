@@ -88,3 +88,50 @@ a:hover {
   color: var(--color-brand-800);
   text-decoration: underline;
 }
+
+/* =============================================================================
+   GLOBAL PRINT STYLES — IN HÓA ĐƠN BÁN LẺ POS (KHỔ K80, ĐÚNG 1 TRANG)
+   ============================================================================= */
+@media print {
+  @page {
+    margin: 4mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  /* Ẩn toàn bộ overlay & khung quản trị ngoài vùng hóa đơn (tránh ViewEncapsulation) */
+  app-toast-container,
+  app-chat-widget,
+  app-admin-layout,
+  .no-print {
+    display: none !important;
+  }
+
+  /* Đưa modal hóa đơn về dòng chảy tĩnh để không bị nhân bản lên nhiều trang */
+  .receipt-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: transparent !important;
+    padding: 0 !important;
+  }
+
+  .receipt-modal-backdrop .receipt-modal-panel {
+    max-width: none !important;
+    width: auto !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .receipt-modal-backdrop .modal-body {
+    padding: 0 !important;
+    display: block !important;
+  }
+}
