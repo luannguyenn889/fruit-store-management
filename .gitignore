@@ -69,6 +69,8 @@ cypress.env.json
 !**/storage/products/.gitkeep
 postgres_data/
 pgdata/
+backups/
+*.dump
 *.db
 *.db-journal
 *.db-wal
