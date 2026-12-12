@@ -3,7 +3,7 @@ setlocal
 REM ============================================================================
 REM MODULE: run_all.bat
 REM NHIEM VU: Khoi dong dong loat toan bo he thong Backend SOA
-REM           (Auth, Catalog, Inventory, Order, Payment, Chatbot, API Gateway)
+REM           (Auth, Catalog, Inventory, Order, Payment, Reporting, Chatbot, API Gateway)
 REM           va Angular Frontend (:4200) trong cac cua so Terminal rieng biet.
 REM ============================================================================
 
@@ -32,6 +32,11 @@ if exist "%~dp0backend\services\payment-service\app\main.py" (
     echo - Payment Service:   http://localhost:8005/docs
 ) else (
     echo - Payment Service:   [CHUA KHOI TAO]
+)
+if exist "%~dp0backend\services\reporting-service\app\main.py" (
+    echo - Reporting Service: http://localhost:8006/docs
+) else (
+    echo - Reporting Service: [CHUA KHOI TAO]
 )
 if exist "%~dp0backend\services\chatbot-service\app\main.py" (
     echo - Chatbot Service:   http://localhost:8007/docs

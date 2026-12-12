@@ -2,7 +2,7 @@
 Module: app.core.config (API Gateway)
 Nhiệm vụ: Nạp cấu hình môi trường cho API Gateway (cổng 8000), bao gồm khóa xác thực JWT,
           khóa giao tiếp nội bộ `INTERNAL_API_KEY`, danh sách CORS origins và URL của
-          các microservice đích (`auth-service`, `catalog-service`).
+          các microservice đích (`auth`, `catalog`, `inventory`, `order`, `payment`, `reporting`, `chatbot`).
 """
 
 import json
@@ -32,6 +32,7 @@ class GatewaySettings(BaseSettings):
     INVENTORY_SERVICE_URL: str = "http://localhost:8003"
     ORDER_SERVICE_URL: str = "http://localhost:8004"
     PAYMENT_SERVICE_URL: str = "http://localhost:8005"
+    REPORTING_SERVICE_URL: str = "http://localhost:8006"
     CHATBOT_SERVICE_URL: str = "http://localhost:8007"
 
     # Cấu hình CORS cho Angular Frontend
