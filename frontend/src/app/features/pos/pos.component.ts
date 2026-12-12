@@ -9,7 +9,7 @@
  *             và in hóa đơn khổ K80 (80mm) bằng `@media print` + `window.print()`.
  */
 
-import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
+import { Component, HostListener, OnDestroy, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
@@ -83,6 +83,12 @@ export class PosComponent implements OnInit, OnDestroy {
   changeDue = computed(() =>
     Math.max(0, (this.customerCashInput() || 0) - this.grandTotal())
   );
+
+  cashShortfall = computed(() => {
+    const given = this.customerCashInput() || 0;
+    const total = this.grandTotal();
+    return given > 0 && given < total ? total - given : 0;
+  });
 
   // Khách hàng (tra cứu / tạo mới / khách vãng lai)
   customerSearchQuery = '';
@@ -176,10 +182,36 @@ export class PosComponent implements OnInit, OnDestroy {
     return map.has(productId) ? (map.get(productId) ?? 0) : null;
   }
 
+  isOutOfStock(productId: string): boolean {
+    const stock = this.getAvailableStock(productId);
+    return stock !== null && stock <= 0;
+  }
+
+  getProductThumbUrl(product: Product): string | null {
+    const primary = product.images?.find(img => img.is_primary) || product.images?.[0];
+    return this.catalogService.resolveProductImageUrl(primary?.image_url);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.showCustomerModal()) {
+      this.closeCustomerModal();
+    } else if (this.showPaymentModal()) {
+      this.closePaymentModal();
+    } else if (this.showReceiptModal()) {
+      this.closeReceiptModal();
+    }
+  }
+
   // ===========================================================================
   // QUẢN LÝ GIỎ HÀNG POS (SIGNALS & COMPUTED)
   // ===========================================================================
   addToCart(product: Product): void {
+    if (this.isOutOfStock(product.id)) {
+      this.toastService.warning(`"${product.name}" hiện đã hết tồn kho khả dụng.`);
+      return;
+    }
+
     this.stockErrorMessage.set('');
     this.resetIdempotencyKey();
 
@@ -194,8 +226,19 @@ export class PosComponent implements OnInit, OnDestroy {
         };
         return updated;
       }
-      return [...items, { product, quantity: product.unit === 'kg' ? 1 : 1 }];
+      return [...items, { product, quantity: 1 }];
     });
+  }
+
+  stepItemQuantity(productId: string, delta: number): void {
+    const target = this.cart().find(i => i.product.id === productId);
+    if (!target) return;
+    const nextQty = this.roundQty(target.quantity + delta);
+    if (nextQty <= 0) {
+      this.removeFromCart(productId);
+      return;
+    }
+    this.updateItemQuantity(productId, nextQty);
   }
 
   updateItemQuantity(productId: string, rawValue: string | number): void {

@@ -14,11 +14,13 @@
           [ngModel]="searchQuery()"
           (ngModelChange)="searchQuery.set($event)"
           placeholder="Tìm theo tên trái cây hoặc mã SKU..."
+          aria-label="Tìm sản phẩm theo tên hoặc mã SKU"
           class="text-input search-input"
         />
         <select
           [ngModel]="selectedCategoryId()"
           (ngModelChange)="selectedCategoryId.set($event)"
+          aria-label="Lọc sản phẩm theo danh mục"
           class="select-input cat-select"
         >
           <option value="">Tất cả danh mục</option>
@@ -55,18 +57,36 @@
             <button
               type="button"
               class="product-card"
+              [class.product-card-out]="isOutOfStock(prod.id)"
+              [disabled]="isOutOfStock(prod.id)"
               (click)="addToCart(prod)"
             >
-              <div class="prod-top">
-                <span class="sku-badge">{{ prod.sku }}</span>
+              <div class="prod-thumb-wrap">
+                @if (getProductThumbUrl(prod); as imgUrl) {
+                  <img [src]="imgUrl" [alt]="prod.name" class="prod-thumb" loading="lazy" />
+                } @else {
+                  <div class="prod-thumb-fallback" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+                      <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>
+                    </svg>
+                  </div>
+                }
                 @if (getAvailableStock(prod.id) !== null) {
                   <span
-                    class="stock-pill"
-                    [class.stock-out]="getAvailableStock(prod.id)! <= 0"
+                    class="stock-pill stock-overlay"
+                    [class.stock-out]="isOutOfStock(prod.id)"
                   >
-                    Tồn: {{ formatQty(getAvailableStock(prod.id)) }} {{ prod.unit }}
+                    {{
+                      isOutOfStock(prod.id)
+                        ? 'Hết hàng'
+                        : 'Tồn: ' + formatQty(getAvailableStock(prod.id)) + ' ' + prod.unit
+                    }}
                   </span>
                 }
+              </div>
+              <div class="prod-top">
+                <span class="sku-badge">{{ prod.sku }}</span>
               </div>
               <div class="prod-name">{{ prod.name }}</div>
               <div class="prod-bottom">
@@ -175,25 +195,61 @@
                 </div>
 
                 <div class="cart-item-controls">
-                  <input
-                    type="number"
-                    min="0.001"
-                    step="0.001"
-                    [ngModel]="item.quantity"
-                    (ngModelChange)="updateItemQuantity(item.product.id, $event)"
-                    aria-label="Số lượng"
-                    class="qty-input"
-                  />
+                  <div class="qty-stepper">
+                    <button
+                      type="button"
+                      class="qty-step-btn"
+                      [attr.aria-label]="'Giảm số lượng ' + item.product.name"
+                      (click)="stepItemQuantity(item.product.id, item.product.unit === 'kg' ? -0.5 : -1)"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      min="0.001"
+                      [step]="item.product.unit === 'kg' ? '0.001' : '1'"
+                      [ngModel]="item.quantity"
+                      (ngModelChange)="updateItemQuantity(item.product.id, $event)"
+                      [attr.aria-label]="'Số lượng ' + item.product.name"
+                      class="qty-input"
+                    />
+                    <button
+                      type="button"
+                      class="qty-step-btn"
+                      [attr.aria-label]="'Tăng số lượng ' + item.product.name"
+                      (click)="stepItemQuantity(item.product.id, item.product.unit === 'kg' ? 0.5 : 1)"
+                    >
+                      +
+                    </button>
+                  </div>
                   <div class="line-total">{{ formatVnd(getLineTotal(item)) }}</div>
                   <button
                     type="button"
                     class="remove-item-btn"
+                    [attr.aria-label]="'Xóa ' + item.product.name + ' khỏi giỏ'"
                     title="Xóa dòng"
                     (click)="removeFromCart(item.product.id)"
                   >
-                    ✕
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                      <line x1="18" y1="6" x2="6" y2="18"></line>
+                      <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
                   </button>
                 </div>
+
+                @if (item.product.unit === 'kg') {
+                  <div class="quick-qty-row">
+                    @for (w of [0.5, 1, 2]; track w) {
+                      <button
+                        type="button"
+                        class="preset-btn"
+                        (click)="updateItemQuantity(item.product.id, w)"
+                      >
+                        {{ w }} kg
+                      </button>
+                    }
+                  </div>
+                }
               </div>
             }
           </div>
@@ -232,8 +288,8 @@
               (ngModelChange)="paymentMethod.set($event)"
               class="select-input"
             >
-              <option value="CASH">Tiền mặt tại quầy (CASH)</option>
-              <option value="BANK_QR">Chuyển khoản VietQR (BANK_QR)</option>
+              <option value="CASH">Tiền mặt tại quầy</option>
+              <option value="BANK_QR">Chuyển khoản VietQR</option>
               <option value="VNPAY_MOCK">VNPay (Mô phỏng)</option>
               <option value="MOMO_MOCK">MoMo (Mô phỏng)</option>
             </select>
@@ -260,10 +316,17 @@
                 <button type="button" class="preset-btn" (click)="addCashPreset(200000)">+200k</button>
                 <button type="button" class="preset-btn" (click)="addCashPreset(500000)">+500k</button>
               </div>
-              <div class="summary-row change-row">
-                <span>Tiền thừa trả khách</span>
-                <strong>{{ formatVnd(changeDue()) }}</strong>
-              </div>
+              @if (cashShortfall() > 0) {
+                <div class="summary-row cash-shortfall-row" role="alert">
+                  <span>Khách đưa còn thiếu</span>
+                  <strong>{{ formatVnd(cashShortfall()) }}</strong>
+                </div>
+              } @else {
+                <div class="summary-row change-row">
+                  <span>Tiền thừa trả khách</span>
+                  <strong>{{ formatVnd(changeDue()) }}</strong>
+                </div>
+              }
             </div>
           }
 
@@ -306,7 +369,10 @@
       <div class="modal-header">
         <h3 id="cust-modal-title" class="modal-title">Thêm khách hàng mới</h3>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeCustomerModal()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 
@@ -373,7 +439,10 @@
             Thanh toán đơn {{ order.order_code }}
           </h3>
           <button type="button" class="modal-close" aria-label="Đóng" (click)="closePaymentModal()">
-            ✕
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
           </button>
         </div>
 
@@ -433,7 +502,10 @@
       <div class="modal-header no-print">
         <h3 id="receipt-modal-title" class="modal-title">Hóa đơn bán lẻ POS (Khổ K80)</h3>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeReceiptModal()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 

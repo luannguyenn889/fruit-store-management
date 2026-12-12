@@ -8,7 +8,7 @@
  *             kiểm tra `amount <= số tiền còn có thể hoàn`, có xác nhận trước khi gửi.
  */
 
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, HostListener, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
@@ -72,6 +72,8 @@ export class PaymentsComponent implements OnInit {
   refundTargetPayment = signal<Payment | null>(null);
   refundAmount = '';
   refundReason = '';
+  refundAmountError = signal('');
+  refundReasonError = signal('');
   refundConfirmStep = signal(false);
   isProcessingRefund = signal(false);
 
@@ -168,6 +170,17 @@ export class PaymentsComponent implements OnInit {
     this.paymentEvents.set([]);
   }
 
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.showRefundModal()) {
+      this.closeRefundModal();
+    } else if (this.showConfirmModal()) {
+      this.closeConfirmModal();
+    } else if (this.showDrawer()) {
+      this.closeDrawer();
+    }
+  }
+
   // ===========================================================================
   // XÁC NHẬN THU TIỀN (PENDING -> SUCCEEDED)
   // ===========================================================================
@@ -225,6 +238,8 @@ export class PaymentsComponent implements OnInit {
     this.refundTargetPayment.set(payment);
     this.refundAmount = String(Math.round(this.getRemainingRefundable(payment)));
     this.refundReason = '';
+    this.refundAmountError.set('');
+    this.refundReasonError.set('');
     this.refundConfirmStep.set(false);
     this.showRefundModal.set(true);
   }
@@ -233,7 +248,17 @@ export class PaymentsComponent implements OnInit {
     if (this.isProcessingRefund()) return;
     this.showRefundModal.set(false);
     this.refundTargetPayment.set(null);
+    this.refundAmountError.set('');
+    this.refundReasonError.set('');
     this.refundConfirmStep.set(false);
+  }
+
+  clearRefundAmountError(): void {
+    if (this.refundAmountError()) this.refundAmountError.set('');
+  }
+
+  clearRefundReasonError(): void {
+    if (this.refundReasonError()) this.refundReasonError.set('');
   }
 
   proceedRefundConfirm(): void {
@@ -242,20 +267,28 @@ export class PaymentsComponent implements OnInit {
 
     const amt = Number(this.refundAmount);
     const maxRefund = this.getRemainingRefundable(payment);
+    let hasError = false;
+
     if (!this.refundAmount || Number.isNaN(amt) || amt <= 0) {
-      this.toastService.warning('Số tiền hoàn phải lớn hơn 0.');
-      return;
-    }
-    if (amt > maxRefund) {
-      this.toastService.warning(
-        `Số tiền hoàn (${this.formatVnd(amt)}) không được vượt quá số tiền đã thu còn lại (${this.formatVnd(maxRefund)}).`
+      this.refundAmountError.set('Số tiền hoàn phải lớn hơn 0 đ.');
+      hasError = true;
+    } else if (amt > maxRefund) {
+      this.refundAmountError.set(
+        `Số tiền hoàn (${this.formatVnd(amt)}) không được vượt quá ${this.formatVnd(maxRefund)}.`
       );
-      return;
+      hasError = true;
+    } else {
+      this.refundAmountError.set('');
     }
+
     if (!this.refundReason.trim()) {
-      this.toastService.warning('Vui lòng nhập lý do hoàn tiền.');
-      return;
+      this.refundReasonError.set('Vui lòng nhập lý do hoàn tiền cho khách hàng.');
+      hasError = true;
+    } else {
+      this.refundReasonError.set('');
     }
+
+    if (hasError) return;
 
     this.refundConfirmStep.set(true);
   }

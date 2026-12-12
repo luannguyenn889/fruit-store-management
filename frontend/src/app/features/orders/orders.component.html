@@ -8,9 +8,9 @@
   <div class="orders-content">
     <section class="page-header-row">
       <div>
-        <h1 class="page-title">Quản lý Đơn hàng (POS & Online)</h1>
+        <h1 class="page-title">Quản lý Đơn hàng</h1>
         <p class="page-subtitle">
-          Theo dõi đơn hàng đa kênh, xem snapshot sản phẩm, lịch sử chuyển trạng thái và hủy đơn hoàn tồn kho.
+          Theo dõi đơn hàng tại quầy và trực tuyến, xem chi tiết mặt hàng, lịch sử xử lý và hủy đơn hoàn tồn kho.
         </p>
       </div>
       <div class="header-actions">
@@ -44,8 +44,8 @@
             class="select-input"
           >
             <option value="">Tất cả kênh</option>
-            <option value="POS">Tại quầy (POS)</option>
-            <option value="ONLINE">Trực tuyến (ONLINE)</option>
+            <option value="POS">Tại quầy</option>
+            <option value="ONLINE">Trực tuyến</option>
           </select>
         </div>
 
@@ -70,12 +70,28 @@
 
         <div class="filter-field">
           <label for="ord-from" class="field-label">Từ ngày</label>
-          <input id="ord-from" type="date" [(ngModel)]="filterFromDate" class="text-input" />
+          <input
+            id="ord-from"
+            type="date"
+            [(ngModel)]="filterFromDate"
+            (change)="applyFilters()"
+            [attr.aria-invalid]="dateRangeError() ? 'true' : null"
+            class="text-input"
+            [class.input-error]="!!dateRangeError()"
+          />
         </div>
 
         <div class="filter-field">
           <label for="ord-to" class="field-label">Đến ngày</label>
-          <input id="ord-to" type="date" [(ngModel)]="filterToDate" class="text-input" />
+          <input
+            id="ord-to"
+            type="date"
+            [(ngModel)]="filterToDate"
+            (change)="applyFilters()"
+            [attr.aria-invalid]="dateRangeError() ? 'true' : null"
+            class="text-input"
+            [class.input-error]="!!dateRangeError()"
+          />
         </div>
 
         <div class="filter-actions">
@@ -83,6 +99,9 @@
           <button type="button" class="ghost-btn" (click)="resetFilters()">Đặt lại</button>
         </div>
       </div>
+      @if (dateRangeError()) {
+        <p class="field-error-text" role="alert">{{ dateRangeError() }}</p>
+      }
     </section>
 
     <!-- BẢNG ĐƠN HÀNG -->
@@ -137,7 +156,9 @@
                     <span class="code-badge">{{ ord.order_code }}</span>
                   </td>
                   <td>
-                    <span class="channel-pill">{{ ord.channel }}</span>
+                    <span class="channel-pill" [class.channel-online]="ord.channel === 'ONLINE'">
+                      {{ formatChannelLabel(ord.channel) }}
+                    </span>
                   </td>
                   <td>
                     <div class="cell-primary">{{ ord.customer_name || 'Khách vãng lai' }}</div>
@@ -155,11 +176,22 @@
                       [class.status-info]="ord.status === 'PROCESSING' || ord.status === 'SHIPPING'"
                       [class.status-danger]="ord.status === 'CANCELLED' || ord.status === 'EXPIRED'"
                     >
-                      <span class="status-dot"></span>
+                      <span class="status-dot" aria-hidden="true"></span>
                       {{ formatStatusLabel(ord.status) }}
                     </span>
                   </td>
-                  <td>{{ formatPaymentStatusLabel(ord.payment_status) }}</td>
+                  <td>
+                    <span
+                      class="status-badge"
+                      [class.status-ok]="ord.payment_status === 'PAID'"
+                      [class.status-pending]="ord.payment_status === 'UNPAID'"
+                      [class.status-danger]="ord.payment_status === 'FAILED'"
+                      [class.status-info]="ord.payment_status === 'REFUNDED'"
+                    >
+                      <span class="status-dot" aria-hidden="true"></span>
+                      {{ formatPaymentStatusLabel(ord.payment_status) }}
+                    </span>
+                  </td>
                   <td class="text-right">
                     <button
                       type="button"
@@ -191,7 +223,7 @@
      DRAWER CHI TIẾT ĐƠN HÀNG & LỊCH SỬ TRẠNG THÁI
      ========================================================================= -->
 @if (showDrawer() && selectedOrder(); as ord) {
-  <div class="drawer-backdrop" (click)="closeDrawer()">
+  <div class="drawer-backdrop no-print" (click)="closeDrawer()">
     <aside
       class="drawer-panel"
       role="dialog"
@@ -202,12 +234,15 @@
       <div class="drawer-header">
         <div>
           <h3 id="drawer-order-title" class="drawer-title">Đơn hàng {{ ord.order_code }}</h3>
-          <div class="cell-sub">
-            {{ ord.channel }} • {{ ord.created_at | date: 'dd/MM/yyyy HH:mm' }}
+          <div class="drawer-subtitle">
+            {{ formatChannelLabel(ord.channel) }} · Tạo lúc {{ ord.created_at | date: 'dd/MM/yyyy HH:mm' }}
           </div>
         </div>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeDrawer()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 
@@ -216,23 +251,63 @@
           <app-skeleton-loader variant="list" [rows]="4" [columns]="2"></app-skeleton-loader>
         }
 
-        <div class="order-meta-card">
-          <div><strong>Khách hàng:</strong> {{ ord.customer_name || 'Khách vãng lai' }}</div>
-          <div><strong>Trạng thái đơn:</strong> {{ formatStatusLabel(ord.status) }}</div>
-          <div><strong>Thanh toán:</strong> {{ formatPaymentStatusLabel(ord.payment_status) }}</div>
-          <div><strong>Tổng thanh toán:</strong> {{ formatVnd(ord.total_amount) }}</div>
-          @if (ord.shipping_address_snapshot) {
-            <div class="full-span">
-              <strong>Địa chỉ giao:</strong> {{ ord.shipping_address_snapshot }}
+        <div class="summary-hero-card">
+          <div class="summary-hero-top">
+            <span class="summary-label">Tổng thanh toán</span>
+            <span
+              class="status-badge"
+              [class.status-pending]="ord.status === 'PENDING_PAYMENT'"
+              [class.status-ok]="ord.status === 'PAID' || ord.status === 'COMPLETED'"
+              [class.status-info]="ord.status === 'PROCESSING' || ord.status === 'SHIPPING'"
+              [class.status-danger]="ord.status === 'CANCELLED' || ord.status === 'EXPIRED'"
+            >
+              <span class="status-dot" aria-hidden="true"></span>
+              {{ formatStatusLabel(ord.status) }}
+            </span>
+          </div>
+          <div class="summary-amount">{{ formatVnd(ord.total_amount) }}</div>
+
+          <div class="meta-grid">
+            <div class="meta-cell">
+              <span class="meta-label">Khách hàng</span>
+              <span class="meta-value">{{ ord.customer_name || 'Khách vãng lai' }}</span>
             </div>
-          }
-          @if (ord.note) {
-            <div class="full-span"><strong>Ghi chú:</strong> {{ ord.note }}</div>
-          }
+            <div class="meta-cell">
+              <span class="meta-label">Trạng thái thu tiền</span>
+              <span class="meta-value">{{ formatPaymentStatusLabel(ord.payment_status) }}</span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-label">Kênh bán hàng</span>
+              <span class="meta-value">{{ formatChannelLabel(ord.channel) }}</span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-label">Giảm giá</span>
+              <span class="meta-value num-cell">{{ formatVnd(ord.discount_amount) }}</span>
+            </div>
+            @if (ord.shipping_address_snapshot) {
+              <div class="meta-cell full-span">
+                <span class="meta-label">Địa chỉ giao hàng</span>
+                <span class="meta-value">{{ ord.shipping_address_snapshot }}</span>
+              </div>
+            }
+            @if (ord.note) {
+              <div class="meta-cell full-span">
+                <span class="meta-label">Ghi chú đơn hàng</span>
+                <span class="meta-value">{{ ord.note }}</span>
+              </div>
+            }
+          </div>
         </div>
 
-        @if (canManageOrders()) {
-          <div class="drawer-actions-bar">
+        <div class="drawer-actions-bar">
+          <button
+            type="button"
+            class="secondary-btn compact-btn"
+            (click)="printOrderReceipt()"
+          >
+            In hóa đơn (K80)
+          </button>
+          @if (canManageOrders()) {
             @for (nextSt of getAllowedNextStatuses(ord.status); track nextSt) {
               <button
                 type="button"
@@ -251,8 +326,8 @@
                 Hủy đơn hàng
               </button>
             }
-          </div>
-        }
+          }
+        </div>
 
         <section>
           <h4 class="sub-heading">Sản phẩm trong đơn ({{ ord.items?.length ?? 0 }})</h4>
@@ -286,30 +361,96 @@
         </section>
 
         <section>
-          <h4 class="sub-heading">Lịch sử chuyển trạng thái</h4>
+          <h4 class="sub-heading">Lịch sử xử lý đơn hàng ({{ orderHistory().length }})</h4>
           @if (orderHistory().length === 0) {
             <p class="cell-sub">Chưa có lịch sử chuyển trạng thái chi tiết.</p>
           } @else {
-            <ul class="history-timeline">
+            <ol class="timeline-list">
               @for (h of orderHistory(); track h.id) {
-                <li class="history-item">
-                  <div class="history-top">
-                    <strong>
-                      {{ h.old_status ? formatStatusLabel(h.old_status) + ' → ' : '' }}
-                      {{ formatStatusLabel(h.new_status) }}
-                    </strong>
-                    <span class="cell-sub">{{ h.changed_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                <li class="timeline-item" [attr.data-tone]="getHistoryTone(h.new_status)">
+                  <div class="timeline-marker" aria-hidden="true">
+                    @if (h.new_status === 'PAID' || h.new_status === 'COMPLETED') {
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                      </svg>
+                    } @else if (h.new_status === 'CANCELLED' || h.new_status === 'EXPIRED') {
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                      </svg>
+                    } @else {
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="9"></circle>
+                        <polyline points="12 7 12 12 15 14"></polyline>
+                      </svg>
+                    }
                   </div>
-                  @if (h.note) {
-                    <div class="history-note">{{ h.note }}</div>
-                  }
+                  <div class="timeline-card">
+                    <div class="history-top">
+                      <strong>
+                        {{ h.old_status ? formatStatusLabel(h.old_status) + ' → ' : '' }}
+                        {{ formatStatusLabel(h.new_status) }}
+                      </strong>
+                      <span class="cell-sub">{{ h.changed_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                    </div>
+                    @if (h.note) {
+                      <div class="history-note">{{ h.note }}</div>
+                    }
+                  </div>
                 </li>
               }
-            </ul>
+            </ol>
           }
         </section>
       </div>
     </aside>
+  </div>
+
+  <!-- Khối in lại hóa đơn khổ K80 (chỉ hiển thị khi bấm In hóa đơn) -->
+  <div class="order-reprint-sheet" aria-hidden="true">
+    <div class="receipt-brand">FRESH ORCHARD</div>
+    <div class="receipt-sub">Cửa hàng Trái cây Tươi</div>
+    <div class="receipt-divider">--------------------------------</div>
+    <div class="receipt-title">HÓA ĐƠN BÁN HÀNG</div>
+    <div class="receipt-meta">
+      <div><span>Mã đơn:</span> <strong>{{ ord.order_code }}</strong></div>
+      <div><span>Ngày giờ:</span> <span>{{ ord.created_at | date: 'dd/MM/yyyy HH:mm' }}</span></div>
+      <div><span>Khách hàng:</span> <span>{{ ord.customer_name || 'Khách vãng lai' }}</span></div>
+      <div><span>Kênh bán:</span> <span>{{ formatChannelLabel(ord.channel) }}</span></div>
+    </div>
+    <div class="receipt-divider">--------------------------------</div>
+    <table class="receipt-table">
+      <thead>
+        <tr>
+          <th>Mặt hàng</th>
+          <th class="text-right">SL</th>
+          <th class="text-right">Thành tiền</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (item of ord.items || []; track item.id) {
+          <tr>
+            <td>
+              <div>{{ item.product_name_snapshot }}</div>
+              <div class="receipt-item-sub">{{ formatVnd(item.unit_price_snapshot) }}/{{ item.unit_snapshot }}</div>
+            </td>
+            <td class="text-right">{{ formatQty(item.quantity) }}</td>
+            <td class="text-right">{{ formatVnd(item.line_total) }}</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+    <div class="receipt-divider">--------------------------------</div>
+    <div class="receipt-totals">
+      <div><span>Tạm tính:</span> <span>{{ formatVnd(ord.subtotal) }}</span></div>
+      @if (+ord.discount_amount > 0) {
+        <div><span>Giảm giá:</span> <span>-{{ formatVnd(ord.discount_amount) }}</span></div>
+      }
+      <div class="receipt-grand">
+        <span>TỔNG CỘNG:</span> <strong>{{ formatVnd(ord.total_amount) }}</strong>
+      </div>
+    </div>
+    <div class="receipt-footer">Cảm ơn Quý khách và hẹn gặp lại!</div>
   </div>
 }
 
@@ -317,7 +458,7 @@
      MODAL XÁC NHẬN CHUYỂN TRẠNG THÁI / HỦY ĐƠN (BẮT BUỘC LÝ DO)
      ========================================================================= -->
 @if (showActionModal() && selectedOrder(); as ord) {
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ord-action-title">
+  <div class="modal-backdrop no-print" role="dialog" aria-modal="true" aria-labelledby="ord-action-title">
     <div class="modal-panel">
       <div class="modal-header">
         <h3 id="ord-action-title" class="modal-title">
@@ -328,7 +469,10 @@
           }}
         </h3>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeActionModal()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 
@@ -352,9 +496,15 @@
             id="ord-action-reason"
             rows="3"
             [(ngModel)]="actionReason"
+            (ngModelChange)="onActionReasonChange()"
             placeholder="Nhập lý do thực hiện thao tác..."
+            [attr.aria-invalid]="actionReasonError() ? 'true' : null"
             class="textarea-input"
+            [class.input-error]="!!actionReasonError()"
           ></textarea>
+          @if (actionReasonError()) {
+            <p class="field-error-text" role="alert">{{ actionReasonError() }}</p>
+          }
         </div>
 
         <div class="modal-footer">
