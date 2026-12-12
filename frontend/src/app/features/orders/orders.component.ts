@@ -7,7 +7,7 @@
  *             phản hồi bằng ToastService (thông báo hoàn tồn kho khi hủy).
  */
 
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, HostListener, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
@@ -55,6 +55,7 @@ export class OrdersComponent implements OnInit {
   filterStatus = '';
   filterFromDate = '';
   filterToDate = '';
+  dateRangeError = signal('');
 
   // Drawer chi tiết & lịch sử trạng thái
   showDrawer = signal(false);
@@ -67,6 +68,7 @@ export class OrdersComponent implements OnInit {
   actionMode = signal<'status' | 'cancel'>('status');
   targetNextStatus = signal<OrderStatus>('PROCESSING');
   actionReason = '';
+  actionReasonError = signal('');
   isSubmittingAction = signal(false);
 
   constructor(
@@ -111,6 +113,11 @@ export class OrdersComponent implements OnInit {
   }
 
   applyFilters(): void {
+    if (this.filterFromDate && this.filterToDate && this.filterFromDate > this.filterToDate) {
+      this.dateRangeError.set('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+      return;
+    }
+    this.dateRangeError.set('');
     this.loadOrders(1);
   }
 
@@ -120,7 +127,21 @@ export class OrdersComponent implements OnInit {
     this.filterStatus = '';
     this.filterFromDate = '';
     this.filterToDate = '';
+    this.dateRangeError.set('');
     this.loadOrders(1);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.showActionModal()) {
+      this.closeActionModal();
+    } else if (this.showDrawer()) {
+      this.closeDrawer();
+    }
+  }
+
+  printOrderReceipt(): void {
+    window.print();
   }
 
   // ===========================================================================
@@ -190,18 +211,27 @@ export class OrdersComponent implements OnInit {
     this.actionMode.set('status');
     this.targetNextStatus.set(nextStatus);
     this.actionReason = '';
+    this.actionReasonError.set('');
     this.showActionModal.set(true);
   }
 
   openCancelModal(): void {
     this.actionMode.set('cancel');
     this.actionReason = '';
+    this.actionReasonError.set('');
     this.showActionModal.set(true);
   }
 
   closeActionModal(): void {
     if (this.isSubmittingAction()) return;
+    this.actionReasonError.set('');
     this.showActionModal.set(false);
+  }
+
+  onActionReasonChange(): void {
+    if (this.actionReasonError() && this.actionReason.trim()) {
+      this.actionReasonError.set('');
+    }
   }
 
   submitOrderAction(): void {
@@ -210,9 +240,10 @@ export class OrdersComponent implements OnInit {
 
     const reason = this.actionReason.trim();
     if (!reason) {
-      this.toastService.warning('Vui lòng nhập lý do trước khi xác nhận.');
+      this.actionReasonError.set('Vui lòng nhập lý do thực hiện thao tác trước khi xác nhận.');
       return;
     }
+    this.actionReasonError.set('');
 
     this.isSubmittingAction.set(true);
 
@@ -263,6 +294,32 @@ export class OrdersComponent implements OnInit {
   // ===========================================================================
   // ĐỊNH DẠNG HIỂN THỊ
   // ===========================================================================
+  formatChannelLabel(channel: string): string {
+    switch (channel) {
+      case 'POS':
+        return 'Tại quầy';
+      case 'ONLINE':
+        return 'Trực tuyến';
+      default:
+        return channel;
+    }
+  }
+
+  getHistoryTone(status: string): 'ok' | 'danger' | 'warn' | 'info' {
+    switch (status) {
+      case 'PAID':
+      case 'COMPLETED':
+        return 'ok';
+      case 'CANCELLED':
+      case 'EXPIRED':
+        return 'danger';
+      case 'PENDING_PAYMENT':
+        return 'warn';
+      default:
+        return 'info';
+    }
+  }
+
   formatStatusLabel(status: string): string {
     switch (status) {
       case 'PENDING_PAYMENT':

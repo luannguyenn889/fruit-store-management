@@ -199,11 +199,18 @@
   white-space: nowrap;
 }
 
+.actions-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .table-action-btn {
   font-size: 13px;
   font-weight: 600;
   color: var(--color-brand-700);
-  padding: 4px 8px;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
 }
 
@@ -714,6 +721,27 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.refund-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  background-color: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.input-error {
+  border-color: var(--color-danger) !important;
+}
+
+.field-error-text {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-danger);
 }
 
 .form-group {

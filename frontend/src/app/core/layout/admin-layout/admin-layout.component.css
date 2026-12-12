@@ -301,7 +301,7 @@
 }
 
 .layout-main-content {
-  padding: 24px 28px;
+  padding: 24px 28px 84px;
   flex: 1;
 }
 
@@ -347,7 +347,7 @@
   }
 
   .layout-main-content {
-    padding: 20px 16px;
+    padding: 20px 16px 84px;
   }
 
   .breadcrumb-muted,

@@ -9,7 +9,7 @@
       <div>
         <h1 class="page-title">Giao dịch & Thanh toán</h1>
         <p class="page-subtitle">
-          Theo dõi giao dịch đa phương thức (CASH, BANK_QR, Mock), nhật ký sự kiện webhook và hoàn tiền theo phân quyền.
+          Theo dõi giao dịch tiền mặt, chuyển khoản VietQR, lịch sử xử lý và hoàn tiền theo phân quyền.
         </p>
       </div>
       <div class="header-actions">
@@ -43,10 +43,10 @@
             class="select-input"
           >
             <option value="">Tất cả phương thức</option>
-            <option value="CASH">Tiền mặt (CASH)</option>
-            <option value="BANK_QR">VietQR (BANK_QR)</option>
-            <option value="VNPAY_MOCK">VNPay Mock</option>
-            <option value="MOMO_MOCK">MoMo Mock</option>
+            <option value="CASH">Tiền mặt</option>
+            <option value="BANK_QR">Chuyển khoản VietQR</option>
+            <option value="VNPAY_MOCK">VNPay (Mô phỏng)</option>
+            <option value="MOMO_MOCK">MoMo (Mô phỏng)</option>
           </select>
         </div>
 
@@ -141,36 +141,43 @@
                     <span class="cell-sub">{{ pay.provider_transaction_id || '—' }}</span>
                   </td>
                   <td>
-                    {{ pay.paid_at ? (pay.paid_at | date: 'dd/MM/yyyy HH:mm') : '—' }}
+                    @if (pay.paid_at) {
+                      <div>{{ pay.paid_at | date: 'dd/MM/yyyy HH:mm' }}</div>
+                    } @else {
+                      <div class="cell-sub">Chưa thu</div>
+                      <div class="cell-sub">Tạo: {{ pay.created_at | date: 'dd/MM/yyyy HH:mm' }}</div>
+                    }
                   </td>
                   <td class="text-right actions-cell">
-                    <button
-                      type="button"
-                      class="table-action-btn"
-                      (click)="openPaymentDrawer(pay)"
-                    >
-                      Chi tiết & Event
-                    </button>
-
-                    @if (canConfirmPayment() && pay.status === 'PENDING') {
+                    <div class="actions-group">
                       <button
                         type="button"
-                        class="table-action-btn confirm-link-btn"
-                        (click)="openConfirmModal(pay)"
+                        class="table-action-btn"
+                        (click)="openPaymentDrawer(pay)"
                       >
-                        Xác nhận thu
+                        Xem chi tiết
                       </button>
-                    }
 
-                    @if (canRefund() && pay.status === 'SUCCEEDED' && getRemainingRefundable(pay) > 0) {
-                      <button
-                        type="button"
-                        class="table-action-btn danger-link-btn"
-                        (click)="openRefundModal(pay)"
-                      >
-                        Hoàn tiền
-                      </button>
-                    }
+                      @if (canConfirmPayment() && pay.status === 'PENDING') {
+                        <button
+                          type="button"
+                          class="table-action-btn confirm-link-btn"
+                          (click)="openConfirmModal(pay)"
+                        >
+                          Xác nhận thu
+                        </button>
+                      }
+
+                      @if (canRefund() && pay.status === 'SUCCEEDED' && getRemainingRefundable(pay) > 0) {
+                        <button
+                          type="button"
+                          class="table-action-btn danger-link-btn"
+                          (click)="openRefundModal(pay)"
+                        >
+                          Hoàn tiền
+                        </button>
+                      }
+                    </div>
                   </td>
                 </tr>
               }
@@ -430,7 +437,10 @@
       <div class="modal-header">
         <h3 id="pay-confirm-title" class="modal-title">Xác nhận thu tiền giao dịch</h3>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeConfirmModal()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 
@@ -472,14 +482,23 @@
       <div class="modal-header">
         <h3 id="refund-modal-title" class="modal-title">Hoàn tiền đơn {{ pay.order_code }}</h3>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeRefundModal()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 
       <div class="modal-body">
-        <div class="meta-card">
-          <div><strong>Đã thu:</strong> {{ formatVnd(pay.amount) }}</div>
-          <div><strong>Tối đa có thể hoàn:</strong> {{ formatVnd(getRemainingRefundable(pay)) }}</div>
+        <div class="refund-summary-grid">
+          <div class="meta-cell">
+            <span class="meta-label">Đã thu từ khách</span>
+            <span class="meta-value num-cell">{{ formatVnd(pay.amount) }}</span>
+          </div>
+          <div class="meta-cell">
+            <span class="meta-label">Tối đa có thể hoàn</span>
+            <span class="meta-value num-cell">{{ formatVnd(getRemainingRefundable(pay)) }}</span>
+          </div>
         </div>
 
         @if (!refundConfirmStep()) {
@@ -494,8 +513,14 @@
               [max]="getRemainingRefundable(pay)"
               step="1000"
               [(ngModel)]="refundAmount"
+              (ngModelChange)="clearRefundAmountError()"
+              [attr.aria-invalid]="refundAmountError() ? 'true' : null"
               class="text-input"
+              [class.input-error]="!!refundAmountError()"
             />
+            @if (refundAmountError()) {
+              <p class="field-error-text" role="alert">{{ refundAmountError() }}</p>
+            }
           </div>
 
           <div class="form-group">
@@ -506,9 +531,15 @@
               id="refund-reason-input"
               rows="3"
               [(ngModel)]="refundReason"
+              (ngModelChange)="clearRefundReasonError()"
               placeholder="Nhập lý do hoàn tiền cho khách hàng..."
+              [attr.aria-invalid]="refundReasonError() ? 'true' : null"
               class="textarea-input"
+              [class.input-error]="!!refundReasonError()"
             ></textarea>
+            @if (refundReasonError()) {
+              <p class="field-error-text" role="alert">{{ refundReasonError() }}</p>
+            }
           </div>
 
           <div class="modal-footer">

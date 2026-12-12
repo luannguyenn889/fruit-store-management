@@ -89,6 +89,17 @@ a:hover {
   text-decoration: underline;
 }
 
+/* Chuẩn Focus Ring dễ nhận diện cho bàn phím (UI/UX Pro Max — Focus States) */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--color-brand-700);
+  outline-offset: 2px;
+}
+
 /* =============================================================================
    GLOBAL PRINT STYLES — IN HÓA ĐƠN BÁN LẺ POS (KHỔ K80, ĐÚNG 1 TRANG)
    ============================================================================= */
