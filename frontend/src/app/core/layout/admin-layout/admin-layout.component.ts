@@ -1,8 +1,8 @@
 /**
  * Module: core/layout/admin-layout/admin-layout.component.ts
  * Nhiệm vụ: Bố cục khung quản trị dùng chung (Admin Shell) cho toàn bộ màn hình quản trị
- *           (`/dashboard`, `/catalog`, `/users`):
- *           - Sidebar trái đồng nhất: 3 mục đang hoạt động và 7 mục đang phát triển (làm mờ disabled).
+ *           (`/dashboard`, `/pos`, `/orders`, `/payments`, `/catalog`, `/inventory`, `/procurement`, `/reports`, `/users`, `/audit-logs`):
+ *           - Sidebar trái đồng nhất và phân nhóm theo vai trò RBAC.
  *           - Hỗ trợ thu gọn sidebar trên desktop và mở dạng Drawer trên mobile (< 992px).
  *           - Topbar gồm nút menu, Breadcrumb ngữ cảnh, tên/vai trò người dùng và nút Đăng xuất.
  */

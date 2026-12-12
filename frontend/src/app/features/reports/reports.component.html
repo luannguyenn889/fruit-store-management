@@ -1,0 +1,51 @@
+<!-- ==========================================================================
+     MODULE: features/reports/reports.component.html
+     NHIỆM VỤ: Khung giao diện Báo cáo & Phân tích quản trị (/reports) với thanh tab
+               phân quyền RBAC và trạng thái Honest UI sẵn sàng cho TV4 tích hợp dữ liệu.
+     ========================================================================== -->
+
+<app-admin-layout sectionTitle="Báo cáo & phân tích" [pageTitle]="pageTitle()">
+  <section class="reports-page">
+    <header class="reports-header-card">
+      <div>
+        <h1 class="reports-title">{{ activeTabMeta().label }}</h1>
+        <p class="reports-subtitle">{{ activeTabMeta().description }}</p>
+      </div>
+      <div class="reports-header-actions">
+        <a routerLink="/dashboard" class="secondary-action-btn">Về Tổng quan</a>
+      </div>
+    </header>
+
+    <nav class="reports-tabs" aria-label="Nhóm báo cáo thống kê">
+      @for (tab of visibleTabs(); track tab.key) {
+        <button
+          type="button"
+          class="report-tab-btn"
+          [class.active]="activeTab() === tab.key"
+          (click)="selectTab(tab.key)"
+        >
+          {{ tab.label }}
+        </button>
+      }
+    </nav>
+
+    <div class="reports-body-card">
+      <div class="empty-report-state">
+        <div class="empty-badge">Read-Model · Reporting Service (:8006)</div>
+        <h2 class="empty-title">
+          Khung báo cáo "{{ activeTabMeta().label }}" đã sẵn sàng kết nối API
+        </h2>
+        <p class="empty-desc">
+          Dữ liệu sẽ được tải trực tiếp từ API Gateway (<code>/api/v1/reports/*</code>) sau khi
+          hoàn tất đồng bộ Read-Model và kết nối <code>ReportService</code>.
+        </p>
+        <div class="role-hint">
+          Vai trò hiện tại: <strong>{{ authService.getPrimaryRoleLabel() }}</strong>
+          @if (!canViewFinancialReports()) {
+            <span> · Tài khoản Kho chỉ được xem báo cáo Tồn kho và Hao hụt (FR-H01).</span>
+          }
+        </div>
+      </div>
+    </div>
+  </section>
+</app-admin-layout>

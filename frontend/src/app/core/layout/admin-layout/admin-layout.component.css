@@ -36,8 +36,7 @@
 .admin-shell.sidebar-collapsed .brand-text,
 .admin-shell.sidebar-collapsed .branch-selector-card,
 .admin-shell.sidebar-collapsed .nav-section-title,
-.admin-shell.sidebar-collapsed .nav-label,
-.admin-shell.sidebar-collapsed .sidebar-status-box {
+.admin-shell.sidebar-collapsed .nav-label {
   display: none;
 }
 
@@ -169,26 +168,6 @@
 .nav-icon svg {
   width: 18px;
   height: 18px;
-}
-
-.sidebar-status-box {
-  margin-top: 16px;
-  background-color: var(--color-brand-50);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 12px;
-  font-size: 12px;
-}
-
-.status-title {
-  font-weight: 600;
-  color: var(--color-brand-700);
-}
-
-.status-sub {
-  color: var(--color-text-secondary);
-  margin-top: 4px;
-  line-height: 1.4;
 }
 
 /* MAIN VIEWPORT & TOPBAR */

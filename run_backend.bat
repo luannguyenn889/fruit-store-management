@@ -8,8 +8,9 @@ REM           2. Catalog Service   -> http://localhost:8002/docs (fruitstore_cat
 REM           3. Inventory Service -> http://localhost:8003/docs (fruitstore_inventory_db)
 REM           4. Order Service     -> http://localhost:8004/docs (fruitstore_order_db)
 REM           5. Payment Service   -> http://localhost:8005/docs (fruitstore_payment_db)
-REM           6. Chatbot Service   -> http://localhost:8007/docs (AI assistant)
-REM           7. API Gateway       -> http://localhost:8000/docs (Cong proxy chinh)
+REM           6. Reporting Service -> http://localhost:8006/docs (fruitstore_reporting_db)
+REM           7. Chatbot Service   -> http://localhost:8007/docs (AI assistant)
+REM           8. API Gateway       -> http://localhost:8000/docs (Cong proxy chinh)
 REM ============================================================================
 
 set "ROOT_DIR=%~dp0"
@@ -30,6 +31,7 @@ call :start_service "FruitStore - Catalog Service (:8002)"   0E "%ROOT_DIR%backe
 call :start_service "FruitStore - Inventory Service (:8003)" 0D "%ROOT_DIR%backend\services\inventory-service" 8003
 call :start_service "FruitStore - Order Service (:8004)"     0C "%ROOT_DIR%backend\services\order-service"     8004
 call :start_service "FruitStore - Payment Service (:8005)"   09 "%ROOT_DIR%backend\services\payment-service"   8005
+call :start_service "FruitStore - Reporting Service (:8006)" 03 "%ROOT_DIR%backend\services\reporting-service" 8006
 call :start_service "FruitStore - Chatbot Service (:8007)"   0F "%ROOT_DIR%backend\services\chatbot-service"   8007
 call :start_service "FruitStore - API Gateway (:8000)"       0A "%ROOT_DIR%backend\gateway"                    8000
 

@@ -25,11 +25,11 @@ from app.core.config import settings
 
 app = FastAPI(
     title=settings.SERVICE_NAME,
-    version="1.4.0",
+    version="1.5.0",
     description=(
         "Cổng API Gateway trung tâm của hệ thống FruitStore SOA. "
         "Xác thực JWT, chống giả mạo header và định tuyến tới Auth (:8001), Catalog (:8002), "
-        "Inventory (:8003), Order (:8004), Payment (:8005) & Chatbot (:8007)."
+        "Inventory (:8003), Order (:8004), Payment (:8005), Reporting (:8006) & Chatbot (:8007)."
     ),
     docs_url="/docs",
     redoc_url="/redoc",
@@ -55,12 +55,15 @@ PUBLIC_AUTH_PATHS = {
     "/api/v1/auth/reset-password",
 }
 
-# Bộ đếm Rate Limit trượt 60 giây theo IP (NFR-S04)
+# Bộ đếm Rate Limit trượt 60 giây theo IP / User (NFR-S04)
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_MAX_ATTEMPTS = 5
+REGISTER_RATE_LIMIT_MAX = 10
 CHATBOT_RATE_LIMIT_MAX = 15
 _FAILED_LOGIN_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _FORGOT_PASSWORD_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
+_REGISTER_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
+_RESET_PASSWORD_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _CHATBOT_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 
 
@@ -75,7 +78,9 @@ def _prune_bucket(bucket: Deque[float], now: float) -> None:
 
 
 def _is_rate_limited(
-    buckets: Dict[str, Deque[float]], key: str, max_attempts: int = RATE_LIMIT_MAX_ATTEMPTS
+    buckets: Dict[str, Deque[float]],
+    key: str,
+    max_attempts: Optional[int] = None,
 ) -> bool:
     bucket = buckets.get(key)
     if not bucket:
@@ -85,7 +90,8 @@ def _is_rate_limited(
     if not bucket:
         buckets.pop(key, None)
         return False
-    return len(bucket) >= max_attempts
+    limit = RATE_LIMIT_MAX_ATTEMPTS if max_attempts is None else max_attempts
+    return len(bucket) >= limit
 
 
 def _record_rate_event(buckets: Dict[str, Deque[float]], key: str) -> None:
@@ -157,6 +163,8 @@ def is_public_route(method: str, path: str) -> bool:
     if upper_method == "GET" and normalized_path == "/api/v1/payments/health":
         return True
     if upper_method == "POST" and normalized_path == "/api/v1/payments/callback":
+        return True
+    if upper_method == "GET" and normalized_path == "/api/v1/reports/health":
         return True
     if upper_method == "GET" and normalized_path == "/api/v1/chatbot/health":
         return True
@@ -271,7 +279,12 @@ async def forward_request(
 
     # Chặn các route nội bộ service-to-service không cho client bên ngoài gọi qua Gateway
     if normalized_path.startswith(
-        ("/api/v1/auth/internal", "/api/v1/orders/internal", "/api/v1/payments/internal")
+        (
+            "/api/v1/auth/internal",
+            "/api/v1/orders/internal",
+            "/api/v1/payments/internal",
+            "/api/v1/reports/internal",
+        )
     ):
         blocked = JSONResponse(
             status_code=403,
@@ -299,6 +312,22 @@ async def forward_request(
                 request_id,
             )
         _record_rate_event(_FORGOT_PASSWORD_BUCKETS, client_ip)
+
+    if upper_method == "POST" and normalized_path == "/api/v1/auth/register":
+        if _is_rate_limited(_REGISTER_BUCKETS, client_ip, REGISTER_RATE_LIMIT_MAX):
+            return _rate_limit_response(
+                "Bạn đã gửi quá nhiều yêu cầu đăng ký tài khoản. Vui lòng thử lại sau 1 phút.",
+                request_id,
+            )
+        _record_rate_event(_REGISTER_BUCKETS, client_ip)
+
+    if upper_method == "POST" and normalized_path == "/api/v1/auth/reset-password":
+        if _is_rate_limited(_RESET_PASSWORD_BUCKETS, client_ip):
+            return _rate_limit_response(
+                "Bạn đã thử đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau 1 phút.",
+                request_id,
+            )
+        _record_rate_event(_RESET_PASSWORD_BUCKETS, client_ip)
 
     require_token = not is_public_route(request.method, request.url.path)
 
@@ -395,6 +424,7 @@ async def gateway_health(request: Request) -> JSONResponse:
                 "inventory_service": settings.INVENTORY_SERVICE_URL,
                 "order_service": settings.ORDER_SERVICE_URL,
                 "payment_service": settings.PAYMENT_SERVICE_URL,
+                "reporting_service": settings.REPORTING_SERVICE_URL,
                 "chatbot_service": settings.CHATBOT_SERVICE_URL,
             },
         },
@@ -508,6 +538,27 @@ async def proxy_payments(request: Request, path: str = "") -> Response:  # noqa:
         request=request,
         upstream_base_url=settings.PAYMENT_SERVICE_URL,
         service_label="payment-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/reports",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Reporting Proxy"],
+    summary="Chuyển tiếp yêu cầu báo cáo/dashboard sang Reporting Service (:8006)",
+)
+@app.api_route(
+    "/api/v1/reports/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Reporting Proxy"],
+    summary="Chuyển tiếp các yêu cầu báo cáo & đồng bộ sang Reporting Service (:8006)",
+)
+async def proxy_reports(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/reports` và `/api/v1/reports/*` sang `reporting-service`."""
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.REPORTING_SERVICE_URL,
+        service_label="reporting-service",
     )
 
 
