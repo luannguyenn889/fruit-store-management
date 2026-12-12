@@ -5,10 +5,11 @@ Nhiệm vụ: Điểm khởi chạy chính (Entrypoint) của Reporting Service 
           - Middleware tiếp nhận, ghi log và phản hồi `X-Request-ID` (NFR-O01).
           - Cung cấp `/health` và `/api/v1/reports/health` kiểm tra kết nối DB thực tế
             (`SELECT 1`) tới `fruitstore_reporting_db` (FR-H02, NFR-O03).
-          - Khung `lifespan` sẵn sàng cho TV2 gắn Scheduler S9 (đồng bộ Read-Model & TTL).
-          - Sẵn sàng gắn router `reports` (TV2 & TV3) vào `/api/v1` sau các endpoint `/health`.
+          - Khởi chạy Scheduler S9 (FR-C13, FR-D09, FR-F06) trong `lifespan`.
+          - Gắn router `sync` (`/api/v1/reports/sync*`) sau các endpoint `/health`.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 from typing import AsyncIterator
@@ -18,30 +19,68 @@ from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.sync import router as sync_router
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
-from app.db.session import get_db
+from app.db.session import AsyncSessionLocal, get_db
+from app.services.sync_service import SyncService
 
 logger = logging.getLogger("reporting-service")
+
+
+async def _ttl_cleanup_loop() -> None:
+    """Tác vụ nền Scheduler S9 dọn Reservation quá hạn (FR-C13) & Đơn quá hạn (FR-D09)."""
+    while True:
+        try:
+            await asyncio.sleep(settings.SCHEDULER_TTL_INTERVAL_SECONDS)
+            async with AsyncSessionLocal() as session:
+                service = SyncService(session)
+                await service.run_ttl_cleanup()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi Scheduler S9 TTL cleanup: %s", exc)
+
+
+async def _sync_read_model_loop() -> None:
+    """Tác vụ nền Scheduler S9 đồng bộ Read-Model định kỳ (FR-F06)."""
+    while True:
+        try:
+            await asyncio.sleep(settings.SCHEDULER_SYNC_INTERVAL_SECONDS)
+            async with AsyncSessionLocal() as session:
+                service = SyncService(session)
+                await service.sync_all_read_models()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi Scheduler S9 Read-Model sync: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """
     Vòng đời khởi động/tắt của Reporting Service.
-    Khung chờ sẵn sàng để TV2 khởi chạy các tác vụ nền Scheduler S9 khi `SCHEDULER_ENABLED=True`
-    và thu dọn sạch sẽ khi service dừng.
+    Khởi chạy Scheduler S9 khi `SCHEDULER_ENABLED=True` và thu dọn sạch khi dừng.
     """
     logger.info(
         "Reporting Service starting up on port %s (scheduler_enabled=%s)",
         settings.PORT,
         settings.SCHEDULER_ENABLED,
     )
-    # Điểm móc Scheduler S9 của TV2 (ví dụ: khởi tạo background tasks TTL 60s & Sync 5m)
+    tasks: list[asyncio.Task] = []
+    if settings.SCHEDULER_ENABLED:
+        tasks.append(asyncio.create_task(_ttl_cleanup_loop()))
+        tasks.append(asyncio.create_task(_sync_read_model_loop()))
     try:
         yield
     finally:
-        # Điểm dừng sạch Scheduler S9 của TV2 (cancel & await background tasks)
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         logger.info("Reporting Service shutting down")
 
 
@@ -110,5 +149,4 @@ async def gateway_health_check(session: AsyncSession = Depends(get_db)) -> dict:
     return await _check_db_health(session)
 
 
-# Các router nghiệp vụ (`/api/v1/reports/*` của TV2/TV3) sẽ được gắn sau `/health` ở đây
-# để đảm bảo không che mất route tĩnh `/api/v1/reports/health`.
+app.include_router(sync_router, prefix=settings.API_V1_STR)
