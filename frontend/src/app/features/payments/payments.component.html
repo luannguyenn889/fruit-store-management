@@ -205,10 +205,15 @@
       <div class="drawer-header">
         <div>
           <h3 id="drawer-pay-title" class="drawer-title">Giao dịch đơn {{ pay.order_code }}</h3>
-          <div class="cell-sub">ID: {{ pay.id }}</div>
+          <div class="drawer-subtitle">
+            Tạo lúc {{ pay.created_at | date: 'dd/MM/yyyy HH:mm' }}
+          </div>
         </div>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeDrawer()">
-          ✕
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
         </button>
       </div>
 
@@ -217,37 +222,138 @@
           <app-skeleton-loader variant="list" [rows]="4" [columns]="2"></app-skeleton-loader>
         }
 
-        <div class="meta-card">
-          <div><strong>Phương thức:</strong> {{ formatMethodLabel(pay.method) }}</div>
-          <div><strong>Trạng thái:</strong> {{ formatStatusLabel(pay.status) }}</div>
-          <div><strong>Số tiền:</strong> {{ formatVnd(pay.amount) }}</div>
-          <div><strong>Còn có thể hoàn:</strong> {{ formatVnd(getRemainingRefundable(pay)) }}</div>
-          <div class="full-span">
-            <strong>Idempotency-Key:</strong> <span class="mono-text">{{ pay.idempotency_key }}</span>
+        <!-- Tóm tắt số tiền & trạng thái (dễ đọc cho thu ngân / quản lý) -->
+        <div class="summary-hero-card">
+          <div class="summary-hero-top">
+            <span class="summary-label">Số tiền giao dịch</span>
+            <span
+              class="status-badge"
+              [class.status-pending]="pay.status === 'PENDING'"
+              [class.status-ok]="pay.status === 'SUCCEEDED'"
+              [class.status-danger]="pay.status === 'FAILED'"
+              [class.status-refunded]="pay.status === 'REFUNDED'"
+            >
+              <span class="status-dot" aria-hidden="true"></span>
+              {{ formatStatusLabel(pay.status) }}
+            </span>
+          </div>
+          <div class="summary-amount">{{ formatVnd(pay.amount) }}</div>
+
+          <div class="meta-grid">
+            <div class="meta-cell">
+              <span class="meta-label">Hình thức thanh toán</span>
+              <span class="meta-value">{{ formatMethodLabel(pay.method) }}</span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-label">Còn có thể hoàn tiền</span>
+              <span class="meta-value num-cell">{{ formatVnd(getRemainingRefundable(pay)) }}</span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-label">Thời điểm thu tiền</span>
+              <span class="meta-value">
+                {{ pay.paid_at ? (pay.paid_at | date: 'dd/MM/yyyy HH:mm:ss') : 'Chưa thu tiền' }}
+              </span>
+            </div>
+            <div class="meta-cell">
+              <span class="meta-label">Mã giao dịch đối soát</span>
+              <div class="meta-value-row">
+                <span class="meta-value mono-inline">{{ pay.provider_transaction_id || 'Chưa có' }}</span>
+                @if (pay.provider_transaction_id) {
+                  <button
+                    type="button"
+                    class="copy-chip-btn"
+                    (click)="copyText(pay.provider_transaction_id, 'mã đối soát')"
+                  >
+                    Sao chép
+                  </button>
+                }
+              </div>
+            </div>
           </div>
         </div>
 
+        <!-- Diễn biến thanh toán dạng Timeline tiếng Việt trực quan -->
         <section>
-          <h4 class="sub-heading">Nhật ký sự kiện thanh toán ({{ paymentEvents().length }})</h4>
+          <h4 class="sub-heading">Lịch sử xử lý giao dịch ({{ paymentEvents().length }})</h4>
           @if (paymentEvents().length === 0) {
-            <p class="cell-sub">Chưa ghi nhận sự kiện nào.</p>
+            <p class="cell-sub">Chưa ghi nhận diễn biến nào cho giao dịch này.</p>
           } @else {
-            <ul class="event-list">
+            <ol class="timeline-list">
               @for (evt of paymentEvents(); track evt.id) {
-                <li class="event-item">
-                  <div class="event-top">
-                    <span class="code-badge">{{ evt.event_type }}</span>
-                    <span class="cell-sub">{{ evt.created_at | date: 'dd/MM/yyyy HH:mm:ss' }}</span>
+                <li class="timeline-item" [attr.data-tone]="getEventTone(evt.event_type)">
+                  <div class="timeline-marker" aria-hidden="true">
+                    @switch (evt.event_type) {
+                      @case ('SUCCEEDED') {
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      }
+                      @case ('FAILED') {
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                          <line x1="18" y1="6" x2="6" y2="18"></line>
+                          <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                      }
+                      @case ('REFUNDED') {
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="9 14 4 9 9 4"></polyline>
+                          <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+                        </svg>
+                      }
+                      @case ('CALLBACK_RECEIVED') {
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path>
+                          <polyline points="12 6 12 12 16 14"></polyline>
+                        </svg>
+                      }
+                      @default {
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                          <polyline points="14 2 14 8 20 8"></polyline>
+                        </svg>
+                      }
+                    }
                   </div>
-                  @if (evt.provider_event_id) {
-                    <div class="cell-sub">Event ID: {{ evt.provider_event_id }}</div>
-                  }
-                  @if (evt.raw_payload) {
-                    <pre class="json-pre">{{ formatJsonPayload(evt.raw_payload) }}</pre>
-                  }
+
+                  <div class="timeline-card">
+                    <div class="event-top">
+                      <span class="event-title">{{ formatEventTitle(evt.event_type) }}</span>
+                      <span class="event-time">{{ evt.created_at | date: 'dd/MM/yyyy HH:mm:ss' }}</span>
+                    </div>
+
+                    <p class="event-desc">{{ describeEvent(evt, pay) }}</p>
+
+                    @if (getEventHighlights(evt).length > 0) {
+                      <div class="event-highlights">
+                        @for (hl of getEventHighlights(evt); track hl.label) {
+                          <div class="highlight-pill">
+                            <span class="highlight-label">{{ hl.label }}:</span>
+                            <span [class.mono-inline]="hl.mono">{{ hl.value }}</span>
+                          </div>
+                        }
+                      </div>
+                    }
+
+                    @if (evt.raw_payload || evt.provider_event_id) {
+                      <details class="tech-details">
+                        <summary class="tech-summary">Xem dữ liệu kỹ thuật (JSON)</summary>
+                        <div class="tech-content">
+                          @if (evt.provider_event_id) {
+                            <div class="tech-kv">
+                              <span>Mã sự kiện cổng (Event ID):</span>
+                              <code class="mono-text">{{ evt.provider_event_id }}</code>
+                            </div>
+                          }
+                          @if (evt.raw_payload) {
+                            <pre class="json-pre">{{ formatJsonPayload(evt.raw_payload) }}</pre>
+                          }
+                        </div>
+                      </details>
+                    }
+                  </div>
                 </li>
               }
-            </ul>
+            </ol>
           }
         </section>
 
@@ -258,15 +364,58 @@
               @for (ref of pay.refunds!; track ref.id) {
                 <li class="event-item">
                   <div class="event-top">
-                    <strong>{{ formatVnd(ref.amount) }} ({{ ref.status }})</strong>
-                    <span class="cell-sub">{{ ref.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                    <div class="refund-title-group">
+                      <strong class="num-cell">{{ formatVnd(ref.amount) }}</strong>
+                      <span
+                        class="status-badge"
+                        [class.status-ok]="ref.status === 'SUCCEEDED'"
+                        [class.status-pending]="ref.status === 'PENDING'"
+                        [class.status-danger]="ref.status === 'FAILED'"
+                      >
+                        <span class="status-dot" aria-hidden="true"></span>
+                        {{ formatRefundStatusLabel(ref.status) }}
+                      </span>
+                    </div>
+                    <span class="event-time">{{ ref.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
                   </div>
-                  <div class="cell-sub">Lý do: {{ ref.reason }}</div>
+                  <div class="event-desc">Lý do: {{ ref.reason }}</div>
                 </li>
               }
             </ul>
           </section>
         }
+
+        <!-- Khối kỹ thuật thu gọn cho IT / Giảng viên đối soát SOA -->
+        <details class="tech-details tech-box-card">
+          <summary class="tech-summary">Thông tin kỹ thuật &amp; đối soát hệ thống (dành cho IT)</summary>
+          <div class="tech-content">
+            <p class="tech-note">
+              Các mã định danh bên dưới dùng để truy vết giữa các dịch vụ và chống thu tiền trùng lặp.
+            </p>
+            <div class="tech-kv-row">
+              <div>
+                <div class="meta-label">Mã định danh giao dịch (Payment ID)</div>
+                <div class="mono-text">{{ pay.id }}</div>
+              </div>
+              <button type="button" class="copy-chip-btn" (click)="copyText(pay.id, 'Payment ID')">
+                Sao chép
+              </button>
+            </div>
+            <div class="tech-kv-row">
+              <div>
+                <div class="meta-label">Khóa chống trùng giao dịch (Idempotency-Key)</div>
+                <div class="mono-text">{{ pay.idempotency_key }}</div>
+              </div>
+              <button
+                type="button"
+                class="copy-chip-btn"
+                (click)="copyText(pay.idempotency_key, 'Idempotency-Key')"
+              >
+                Sao chép
+              </button>
+            </div>
+          </div>
+        </details>
       </div>
     </aside>
   </div>

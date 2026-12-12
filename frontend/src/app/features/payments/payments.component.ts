@@ -313,11 +313,11 @@ export class PaymentsComponent implements OnInit {
       case 'CASH':
         return 'Tiền mặt';
       case 'BANK_QR':
-        return 'VietQR';
+        return 'Chuyển khoản VietQR';
       case 'VNPAY_MOCK':
-        return 'VNPay Mock';
+        return 'VNPay (Mô phỏng)';
       case 'MOMO_MOCK':
-        return 'MoMo Mock';
+        return 'MoMo (Mô phỏng)';
       default:
         return method;
     }
@@ -335,6 +335,143 @@ export class PaymentsComponent implements OnInit {
         return 'Đã hoàn tiền';
       default:
         return status;
+    }
+  }
+
+  formatRefundStatusLabel(status: string): string {
+    switch (status) {
+      case 'SUCCEEDED':
+        return 'Đã hoàn thành công';
+      case 'PENDING':
+        return 'Đang xử lý hoàn';
+      case 'FAILED':
+        return 'Hoàn tiền thất bại';
+      default:
+        return status;
+    }
+  }
+
+  formatRoleLabel(role: unknown): string {
+    switch (String(role || '').toUpperCase()) {
+      case 'ADMIN':
+        return 'Quản trị viên';
+      case 'MANAGER':
+        return 'Quản lý cửa hàng';
+      case 'STAFF':
+        return 'Thu ngân POS';
+      case 'WAREHOUSE':
+        return 'Nhân viên kho';
+      case 'CUSTOMER':
+        return 'Khách hàng';
+      default:
+        return 'Hệ thống';
+    }
+  }
+
+  formatEventTitle(eventType: string): string {
+    switch (eventType) {
+      case 'CREATED':
+        return 'Khởi tạo giao dịch';
+      case 'CALLBACK_RECEIVED':
+        return 'Nhận phản hồi từ cổng thanh toán';
+      case 'SUCCEEDED':
+        return 'Xác nhận thanh toán thành công';
+      case 'FAILED':
+        return 'Thanh toán thất bại';
+      case 'REFUNDED':
+        return 'Hoàn tiền cho khách hàng';
+      default:
+        return eventType;
+    }
+  }
+
+  getEventTone(eventType: string): 'ok' | 'danger' | 'warn' | 'info' | 'neutral' {
+    switch (eventType) {
+      case 'SUCCEEDED':
+        return 'ok';
+      case 'FAILED':
+        return 'danger';
+      case 'CALLBACK_RECEIVED':
+        return 'warn';
+      case 'REFUNDED':
+        return 'info';
+      default:
+        return 'neutral';
+    }
+  }
+
+  describeEvent(evt: PaymentEvent, payment: Payment): string {
+    const p = (evt.raw_payload || {}) as Record<string, unknown>;
+    switch (evt.event_type) {
+      case 'CREATED': {
+        const amt = this.formatVnd((p['amount'] as string | number) ?? payment.amount);
+        const method = this.formatMethodLabel(String(p['method'] || payment.method));
+        const orderCode = String(p['order_code'] || payment.order_code);
+        return `Tạo yêu cầu thanh toán ${amt} bằng ${method} cho đơn ${orderCode}.`;
+      }
+      case 'CALLBACK_RECEIVED': {
+        const cbStatus = String(p['status'] || '').toUpperCase();
+        if (cbStatus === 'SUCCEEDED') {
+          return 'Cổng thanh toán / ngân hàng báo giao dịch đã chuyển tiền thành công.';
+        }
+        if (cbStatus === 'FAILED') {
+          return 'Cổng thanh toán / ngân hàng báo giao dịch không thành công.';
+        }
+        return 'Hệ thống đã tiếp nhận tín hiệu phản hồi từ cổng thanh toán.';
+      }
+      case 'SUCCEEDED': {
+        if (p['role'] || p['confirmed_by']) {
+          return `${this.formatRoleLabel(p['role'])} đã xác nhận thu đủ tiền và hoàn tất đơn hàng.`;
+        }
+        return 'Giao dịch đã được ghi nhận thành công và tự động xuất kho theo FEFO.';
+      }
+      case 'FAILED': {
+        const reason = typeof p['reason'] === 'string' && p['reason'].trim() ? p['reason'].trim() : '';
+        return reason
+          ? `Giao dịch không thành công: ${reason}. Hàng tạm giữ đã được trả lại kho.`
+          : 'Giao dịch không thành công. Hàng tạm giữ đã được trả lại tồn kho khả dụng.';
+      }
+      case 'REFUNDED': {
+        const amt = p['amount'] ? this.formatVnd(p['amount'] as string | number) : '';
+        return amt
+          ? `Đã hoàn trả ${amt} cho khách hàng.`
+          : 'Đã ghi nhận giao dịch hoàn tiền cho khách hàng.';
+      }
+      default:
+        return 'Sự kiện xử lý giao dịch được hệ thống ghi nhận.';
+    }
+  }
+
+  getEventHighlights(evt: PaymentEvent): Array<{ label: string; value: string; mono?: boolean }> {
+    const p = (evt.raw_payload || {}) as Record<string, unknown>;
+    const items: Array<{ label: string; value: string; mono?: boolean }> = [];
+
+    if (evt.event_type === 'SUCCEEDED' && p['role']) {
+      items.push({ label: 'Người xác nhận', value: this.formatRoleLabel(p['role']) });
+    }
+    if (typeof p['provider_transaction_id'] === 'string' && p['provider_transaction_id'].trim()) {
+      items.push({
+        label: 'Mã đối soát',
+        value: p['provider_transaction_id'].trim(),
+        mono: true
+      });
+    }
+    if (evt.event_type === 'REFUNDED' && p['amount']) {
+      items.push({ label: 'Số tiền hoàn', value: this.formatVnd(p['amount'] as string | number) });
+    }
+    if (typeof p['reason'] === 'string' && p['reason'].trim()) {
+      items.push({ label: 'Lý do', value: p['reason'].trim() });
+    }
+    return items;
+  }
+
+  copyText(text: string | null | undefined, label: string): void {
+    if (!text) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => this.toastService.success(`Đã sao chép ${label}.`))
+        .catch(() => this.toastService.warning('Không thể sao chép vào bộ nhớ tạm.'));
     }
   }
 

@@ -12,6 +12,7 @@
 import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { Subscription } from 'rxjs';
 import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
 import { AuthService } from '../../core/services/auth.service';
 import { CatalogService, Category, Product } from '../../core/services/catalog.service';
@@ -106,6 +107,8 @@ export class PosComponent implements OnInit, OnDestroy {
   activePayment = signal<Payment | null>(null);
   isSimulatingCallback = signal(false);
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
+  private pollingSub: Subscription | null = null;
+  private handledPaymentIds = new Set<string>();
 
   // Modal In hóa đơn khổ K80
   showReceiptModal = signal(false);
@@ -417,14 +420,20 @@ export class PosComponent implements OnInit, OnDestroy {
   private startPollingPayment(paymentId: string, order: Order): void {
     this.stopPolling();
     this.pollingTimer = setInterval(() => {
-      this.paymentService.getPaymentById(paymentId).subscribe({
+      if (this.handledPaymentIds.has(paymentId) || this.isSimulatingCallback()) {
+        return;
+      }
+      this.pollingSub?.unsubscribe();
+      this.pollingSub = this.paymentService.getPaymentById(paymentId).subscribe({
         next: latest => {
+          if (this.handledPaymentIds.has(latest.id)) return;
           this.activePayment.set(latest);
           if (latest.status === 'SUCCEEDED') {
             this.stopPolling();
             this.showPaymentModal.set(false);
             this.handlePaymentSucceeded(order, latest);
           } else if (latest.status === 'FAILED') {
+            this.handledPaymentIds.add(latest.id);
             this.stopPolling();
             this.showPaymentModal.set(false);
             this.toastService.error(
@@ -443,13 +452,21 @@ export class PosComponent implements OnInit, OnDestroy {
       clearInterval(this.pollingTimer);
       this.pollingTimer = null;
     }
+    if (this.pollingSub) {
+      this.pollingSub.unsubscribe();
+      this.pollingSub = null;
+    }
   }
 
   simulateGatewayCallback(status: 'SUCCEEDED' | 'FAILED'): void {
     const payment = this.activePayment();
     const order = this.activeOrder();
-    if (!payment || !order || this.isSimulatingCallback()) return;
+    if (!payment || !order || this.isSimulatingCallback() || this.handledPaymentIds.has(payment.id)) {
+      return;
+    }
 
+    // Dừng polling ngay trước khi gọi callback để tránh race condition sinh 2 toast
+    this.stopPolling();
     this.isSimulatingCallback.set(true);
     this.paymentService
       .simulateCallback({
@@ -464,20 +481,24 @@ export class PosComponent implements OnInit, OnDestroy {
           this.isSimulatingCallback.set(false);
           this.activePayment.set(updated);
           if (updated.status === 'SUCCEEDED') {
-            this.stopPolling();
             this.showPaymentModal.set(false);
             this.handlePaymentSucceeded(order, updated);
           } else if (updated.status === 'FAILED') {
-            this.stopPolling();
-            this.showPaymentModal.set(false);
-            this.toastService.error(
-              `Thanh toán đơn ${order.order_code} thất bại. Giữ hàng đã được hoàn trả.`
-            );
-            this.loadStockSummary();
+            if (!this.handledPaymentIds.has(updated.id)) {
+              this.handledPaymentIds.add(updated.id);
+              this.showPaymentModal.set(false);
+              this.toastService.error(
+                `Thanh toán đơn ${order.order_code} thất bại. Giữ hàng đã được hoàn trả.`
+              );
+              this.loadStockSummary();
+            }
           }
         },
         error: err => {
           this.isSimulatingCallback.set(false);
+          if (this.showPaymentModal()) {
+            this.startPollingPayment(payment.id, order);
+          }
           this.toastService.error(this.extractError(err, 'Không thể gửi callback mô phỏng.'));
         }
       });
@@ -489,6 +510,10 @@ export class PosComponent implements OnInit, OnDestroy {
   }
 
   private handlePaymentSucceeded(order: Order, payment: Payment): void {
+    if (this.handledPaymentIds.has(payment.id)) {
+      return;
+    }
+    this.handledPaymentIds.add(payment.id);
     this.isSubmittingOrder.set(false);
     this.toastService.success(
       `Thanh toán thành công đơn ${order.order_code} (${this.formatVnd(payment.amount)}).`

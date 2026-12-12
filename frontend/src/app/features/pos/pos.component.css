@@ -650,26 +650,20 @@
 }
 
 @media print {
-  body * {
-    visibility: hidden;
-  }
-
   .no-print {
     display: none !important;
   }
 
-  .receipt-print-area,
-  .receipt-print-area * {
-    visibility: visible;
-  }
-
   .receipt-print-area {
-    position: fixed;
-    left: 0;
-    top: 0;
+    position: static;
     width: 80mm;
     max-width: 80mm;
+    margin: 0;
     border: none;
-    padding: 4mm;
+    padding: 2mm;
+    color: #000000;
+    background-color: #ffffff;
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 }
