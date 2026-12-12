@@ -1,0 +1,454 @@
+"""
+Module: app.schemas.order (Order Service)
+Nhiệm vụ: Định nghĩa các Pydantic v2 DTO (Request / Response) cho phân hệ
+          Khách hàng (`customers`, `customer_addresses`), Đơn hàng (`orders`,
+          `order_items`, `order_status_history`) và đồng bộ nội bộ với
+          Payment Service (`mark-paid`, `mark-failed`, `mark-refunded`).
+          Tuân thủ NFR-K04: Sử dụng `Decimal` cho toàn bộ tiền tệ (`NUMERIC(14,2)`)
+          và khối lượng/số lượng (`NUMERIC(10,3)`), tuyệt đối không dùng `float`.
+"""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import List, Literal, Optional
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+OrderChannelLiteral = Literal["POS", "ONLINE"]
+OrderStatusLiteral = Literal[
+    "PENDING_PAYMENT",
+    "PAID",
+    "PROCESSING",
+    "SHIPPING",
+    "COMPLETED",
+    "CANCELLED",
+    "EXPIRED",
+]
+OrderPaymentStatusLiteral = Literal["UNPAID", "PAID", "FAILED", "REFUNDED"]
+
+
+# =============================================================================
+# 1. SCHEMAS KHÁCH HÀNG & SỔ ĐỊA CHỈ (CUSTOMERS - FR-D04)
+# =============================================================================
+class CustomerAddressCreate(BaseModel):
+    """Dữ liệu đầu vào khi thêm mới địa chỉ giao hàng cho khách hàng."""
+
+    recipient_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=150,
+        description="Tên người nhận hàng.",
+    )
+    recipient_phone: str = Field(
+        ...,
+        min_length=1,
+        max_length=20,
+        description="Số điện thoại người nhận hàng.",
+    )
+    address_line: str = Field(
+        ...,
+        min_length=1,
+        description="Địa chỉ chi tiết (số nhà, đường).",
+    )
+    ward: Optional[str] = Field(default=None, max_length=100, description="Phường/Xã.")
+    district: Optional[str] = Field(
+        default=None, max_length=100, description="Quận/Huyện."
+    )
+    city: Optional[str] = Field(
+        default=None, max_length=100, description="Tỉnh/Thành phố."
+    )
+    is_default: bool = Field(
+        default=False,
+        description="Đặt làm địa chỉ giao hàng mặc định.",
+    )
+
+    @field_validator("recipient_name", "recipient_phone", "address_line")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        """Loại bỏ khoảng trắng thừa và chặn chuỗi bắt buộc bị rỗng."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Trường thông tin bắt buộc không được để trống.")
+        return cleaned
+
+    @field_validator("ward", "district", "city")
+    @classmethod
+    def normalize_optional_location(cls, value: Optional[str]) -> Optional[str]:
+        """Chuẩn hóa trường địa giới hành chính tùy chọn."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class CustomerAddressResponse(BaseModel):
+    """Thông tin chi tiết một địa chỉ giao hàng trả về qua API."""
+
+    id: UUID
+    customer_id: UUID
+    recipient_name: str
+    recipient_phone: str
+    address_line: str
+    ward: Optional[str] = None
+    district: Optional[str] = None
+    city: Optional[str] = None
+    is_default: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CustomerCreate(BaseModel):
+    """Dữ liệu đầu vào khi tạo mới hồ sơ khách hàng (FR-D04)."""
+
+    full_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=150,
+        description="Họ và tên khách hàng.",
+    )
+    phone: Optional[str] = Field(
+        default=None,
+        max_length=20,
+        description="Số điện thoại duy nhất của khách hàng (tùy chọn).",
+    )
+    email: Optional[str] = Field(
+        default=None,
+        max_length=255,
+        description="Email nhận hóa đơn của khách hàng.",
+    )
+    user_id: Optional[UUID] = Field(
+        default=None,
+        description="UUID tài khoản Auth Service nếu khách có tài khoản online.",
+    )
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: str) -> str:
+        """Loại bỏ khoảng trắng thừa và chặn họ tên khách hàng rỗng."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Họ tên khách hàng không được để trống.")
+        return cleaned
+
+    @field_validator("phone", "email")
+    @classmethod
+    def normalize_optional_contact(cls, value: Optional[str]) -> Optional[str]:
+        """Chuẩn hóa SĐT/email: chuỗi chỉ có khoảng trắng sẽ thành None."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class CustomerUpdate(BaseModel):
+    """Dữ liệu đầu vào khi cập nhật thông tin khách hàng (PATCH)."""
+
+    full_name: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=150,
+        description="Họ tên mới.",
+    )
+    phone: Optional[str] = Field(
+        default=None,
+        max_length=20,
+        description="Số điện thoại mới (phải duy nhất nếu khác null).",
+    )
+    email: Optional[str] = Field(
+        default=None,
+        max_length=255,
+        description="Email mới.",
+    )
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, value: Optional[str]) -> Optional[str]:
+        """Chặn cập nhật họ tên thành chuỗi rỗng."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Họ tên khách hàng không được để trống.")
+        return cleaned
+
+    @field_validator("phone", "email")
+    @classmethod
+    def normalize_optional_contact(cls, value: Optional[str]) -> Optional[str]:
+        """Chuẩn hóa SĐT/email tùy chọn."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class CustomerResponse(BaseModel):
+    """Thông tin hồ sơ khách hàng kèm danh sách địa chỉ giao hàng."""
+
+    id: UUID
+    user_id: Optional[UUID] = None
+    full_name: str
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    loyalty_points: int
+    addresses: List[CustomerAddressResponse] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CustomerListResponse(BaseModel):
+    """Danh sách khách hàng có phân trang."""
+
+    items: List[CustomerResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
+
+
+# =============================================================================
+# 2. SCHEMAS ĐƠN HÀNG, CHI TIẾT & LỊCH SỬ TRẠNG THÁI (FR-D01..D09, D11)
+# =============================================================================
+class OrderItemCreate(BaseModel):
+    """Một dòng sản phẩm trong yêu cầu tạo đơn hàng POS hoặc ONLINE."""
+
+    product_id: UUID = Field(
+        ...,
+        description="UUID sản phẩm bên Catalog Service.",
+    )
+    quantity: Decimal = Field(
+        ...,
+        gt=Decimal("0"),
+        max_digits=10,
+        decimal_places=3,
+        description="Khối lượng/số lượng mua (NUMERIC(10,3), hỗ trợ cân lẻ như 2.500 kg).",
+    )
+
+
+class OrderCreateRequest(BaseModel):
+    """Dữ liệu đầu vào khi tạo mới đơn hàng tại quầy POS hoặc đặt ONLINE."""
+
+    channel: OrderChannelLiteral = Field(
+        default="POS",
+        description="Kênh bán hàng: POS (tại quầy) hoặc ONLINE (đặt web).",
+    )
+    customer_id: Optional[UUID] = Field(
+        default=None,
+        description="UUID khách hàng (có thể null khi khách lẻ mua nhanh tại quầy POS).",
+    )
+    discount_amount: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=Decimal("0"),
+        max_digits=14,
+        decimal_places=2,
+        description="Số tiền giảm giá VNĐ (NUMERIC(14,2)).",
+    )
+    shipping_fee: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=Decimal("0"),
+        max_digits=14,
+        decimal_places=2,
+        description="Phí giao hàng VNĐ (NUMERIC(14,2)).",
+    )
+    shipping_address_snapshot: Optional[str] = Field(
+        default=None,
+        description="Địa chỉ nhận hàng chụp lại tại thời điểm đặt đơn.",
+    )
+    note: Optional[str] = Field(
+        default=None,
+        description="Ghi chú đơn hàng của thu ngân hoặc khách hàng.",
+    )
+    idempotency_key: Optional[str] = Field(
+        default=None,
+        max_length=100,
+        description="Khóa chống trùng lặp đơn hàng (ưu tiên lấy từ header Idempotency-Key).",
+    )
+    items: List[OrderItemCreate] = Field(
+        ...,
+        min_length=1,
+        description="Danh sách sản phẩm trong đơn (ít nhất 1 dòng).",
+    )
+
+    @field_validator("shipping_address_snapshot", "note", "idempotency_key")
+    @classmethod
+    def normalize_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        """Chuẩn hóa chuỗi tùy chọn."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class OrderItemResponse(BaseModel):
+    """Thông tin chi tiết một dòng hàng đã lưu snapshot tại thời điểm mua."""
+
+    id: UUID
+    order_id: UUID
+    product_id: UUID
+    product_sku_snapshot: str
+    product_name_snapshot: str
+    unit_snapshot: str
+    quantity: Decimal = Field(..., max_digits=10, decimal_places=3)
+    unit_price_snapshot: Decimal = Field(..., max_digits=14, decimal_places=2)
+    line_total: Decimal = Field(..., max_digits=14, decimal_places=2)
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class OrderStatusHistoryResponse(BaseModel):
+    """Một bản ghi trong nhật ký chuyển trạng thái đơn hàng."""
+
+    id: UUID
+    order_id: UUID
+    old_status: Optional[str] = None
+    new_status: str
+    note: Optional[str] = None
+    changed_by_user_id: Optional[UUID] = None
+    changed_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class OrderSummaryResponse(BaseModel):
+    """Thông tin tóm tắt đơn hàng dùng cho danh sách phân trang và Payment lookup."""
+
+    id: UUID
+    order_code: str
+    customer_id: Optional[UUID] = None
+    customer_user_id: Optional[UUID] = None
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    channel: str
+    status: str
+    payment_status: str
+    subtotal: Decimal = Field(..., max_digits=14, decimal_places=2)
+    discount_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    shipping_fee: Decimal = Field(..., max_digits=14, decimal_places=2)
+    total_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    shipping_address_snapshot: Optional[str] = None
+    note: Optional[str] = None
+    idempotency_key: str
+    reservation_id: Optional[UUID] = None
+    created_by_staff_id: Optional[UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class OrderDetailResponse(OrderSummaryResponse):
+    """Thông tin chi tiết đầy đủ một đơn hàng kèm dòng hàng snapshot và lịch sử trạng thái."""
+
+    items: List[OrderItemResponse] = Field(default_factory=list)
+    status_history: List[OrderStatusHistoryResponse] = Field(default_factory=list)
+
+
+class OrderListResponse(BaseModel):
+    """Danh sách đơn hàng có phân trang."""
+
+    items: List[OrderSummaryResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
+
+
+class OrderStatusUpdateRequest(BaseModel):
+    """Dữ liệu đầu vào khi chuyển trạng thái đơn hàng theo đồ thị hợp lệ (FR-D07)."""
+
+    status: OrderStatusLiteral
+    note: Optional[str] = Field(
+        default=None,
+        description="Ghi chú lý do chuyển trạng thái đơn hàng.",
+    )
+
+    @field_validator("note")
+    @classmethod
+    def normalize_note(cls, value: Optional[str]) -> Optional[str]:
+        """Chuẩn hóa ghi chú tùy chọn."""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class OrderCancelRequest(BaseModel):
+    """Dữ liệu đầu vào khi hủy đơn hàng (bắt buộc nhập lý do)."""
+
+    reason: str = Field(
+        ...,
+        min_length=1,
+        description="Lý do hủy đơn hàng (bắt buộc).",
+    )
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        """Chặn lý do hủy đơn rỗng hoặc chỉ có khoảng trắng."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Lý do hủy đơn hàng không được để trống.")
+        return cleaned
+
+
+class ExpireOverdueOrdersResponse(BaseModel):
+    """Kết quả xử lý các đơn hàng PENDING_PAYMENT quá hạn TTL 15 phút."""
+
+    expired_count: int
+    expired_order_ids: List[UUID]
+
+
+# =============================================================================
+# 3. SCHEMAS ĐỒNG BỘ NỘI BỘ ORDER <-> PAYMENT (INTERNAL SYNC)
+# =============================================================================
+class InternalMarkPaidRequest(BaseModel):
+    """Payload nội bộ từ Payment Service báo đơn đã thanh toán thành công."""
+
+    payment_id: UUID
+    amount: Decimal = Field(..., ge=Decimal("0"), max_digits=14, decimal_places=2)
+    method: str = Field(..., min_length=1, max_length=30)
+    provider_transaction_id: Optional[str] = Field(default=None, max_length=120)
+    paid_at: Optional[datetime] = None
+    performed_by_user_id: Optional[UUID] = None
+
+
+class InternalMarkFailedRequest(BaseModel):
+    """Payload nội bộ từ Payment Service báo giao dịch thanh toán thất bại."""
+
+    payment_id: UUID
+    reason: str = Field(
+        default="Giao dịch thanh toán thất bại",
+        min_length=1,
+    )
+    performed_by_user_id: Optional[UUID] = None
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        """Đảm bảo lý do thanh toán thất bại không rỗng."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Lý do thất bại không được để trống.")
+        return cleaned
+
+
+class InternalMarkRefundedRequest(BaseModel):
+    """Payload nội bộ từ Payment Service báo đơn đã được hoàn tiền toàn phần."""
+
+    payment_id: UUID
+    refund_id: UUID
+    amount: Decimal = Field(..., gt=Decimal("0"), max_digits=14, decimal_places=2)
+    reason: str = Field(..., min_length=1)
+    performed_by_user_id: Optional[UUID] = None
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        """Đảm bảo lý do hoàn tiền không rỗng."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Lý do hoàn tiền không được để trống.")
+        return cleaned
