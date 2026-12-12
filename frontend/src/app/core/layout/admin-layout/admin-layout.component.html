@@ -162,11 +162,18 @@
         }
       }
 
-      <!-- BÁO CÁO & PHÂN TÍCH (Chưa triển khai - làm mờ) -->
+      <!-- BÁO CÁO & PHÂN TÍCH -->
       @if (canSeeReportsSection()) {
         <div class="nav-section-title">Báo cáo & phân tích</div>
         @if (canSeeRevenueReport()) {
-          <a href="javascript:void(0)" class="nav-item disabled" aria-disabled="true" title="Chức năng đang phát triển">
+          <a
+            [routerLink]="['/reports']"
+            [queryParams]="{ tab: 'revenue' }"
+            routerLinkActive="active"
+            [routerLinkActiveOptions]="{ paths: 'exact', queryParams: 'exact', matrixParams: 'ignored', fragment: 'ignored' }"
+            (click)="closeMobileDrawer()"
+            class="nav-item"
+          >
             <span class="nav-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="20" x2="18" y2="10"/>
@@ -177,7 +184,14 @@
             <span class="nav-label">Doanh thu & Bán chạy</span>
           </a>
         }
-        <a href="javascript:void(0)" class="nav-item disabled" aria-disabled="true" title="Chức năng đang phát triển">
+        <a
+          [routerLink]="['/reports']"
+          [queryParams]="{ tab: 'wastage' }"
+          routerLinkActive="active"
+          [routerLinkActiveOptions]="{ paths: 'exact', queryParams: 'exact', matrixParams: 'ignored', fragment: 'ignored' }"
+          (click)="closeMobileDrawer()"
+          class="nav-item"
+        >
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M3 3v18h18"/>
@@ -239,7 +253,7 @@
 
     <div class="sidebar-status-box">
       <div class="status-title">Kiến trúc SOA</div>
-      <div class="status-sub">Gateway (:8000) · Auth · Catalog · Inventory · Order · Payment · AI</div>
+      <div class="status-sub">Gateway (:8000) · Auth · Catalog · Inventory · Order · Payment · Reporting · AI</div>
     </div>
   </aside>
 
