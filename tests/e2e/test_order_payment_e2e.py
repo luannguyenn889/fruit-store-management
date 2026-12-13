@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import threading
 import time
 from typing import Dict
@@ -24,6 +23,7 @@ PYTHON_EXE = str(ROOT_DIR / ".venv" / "Scripts" / "python.exe")
 ORDER_SERVICE_DIR = ROOT_DIR / "backend" / "services" / "order-service"
 PAYMENT_SERVICE_DIR = ROOT_DIR / "backend" / "services" / "payment-service"
 
+GATEWAY_URL = os.getenv("GATEWAY_URL", "http://localhost:8000")
 MOCK_UPSTREAM_PORT = 18009
 ORDER_PORT = 18004
 PAYMENT_PORT = 18005
@@ -127,6 +127,9 @@ def _cleanup_qa_records() -> None:
         with ord_engine.begin() as conn:
             conn.execute(
                 text("DELETE FROM orders WHERE idempotency_key LIKE 'qa-e2e-%'")
+            )
+            conn.execute(
+                text("DELETE FROM customers WHERE phone = '0988777666'")
             )
     except Exception:
         pass
@@ -252,7 +255,6 @@ async def test_tc02_online_order_bank_qr_webhook_callback_and_idempotency(
 ):
     """TC-02: Tạo đơn ONLINE -> tạo BANK_QR -> webhook SUCCEEDED đồng bộ Order PAID & idempotent."""
     async with httpx.AsyncClient(timeout=10.0) as client:
-        # 1. Tạo đơn ONLINE 2.000 kg @ 75,000 = 150,000 VND
         create_ord = await client.post(
             f"{ORDER_BASE_URL}/api/v1/orders",
             headers={**_headers("CUSTOMER"), "Idempotency-Key": f"qa-e2e-ord-{uuid4()}"},
@@ -269,7 +271,6 @@ async def test_tc02_online_order_bank_qr_webhook_callback_and_idempotency(
         assert order_data["status"] == "PENDING_PAYMENT"
         assert Decimal(order_data["total_amount"]) == Decimal("150000.00")
 
-        # 2. Tạo thanh toán BANK_QR (Payment Service tự đối chiếu số tiền với Order Service)
         create_pay = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments",
             headers={**_headers("CUSTOMER"), "Idempotency-Key": f"qa-e2e-pay-{uuid4()}"},
@@ -283,7 +284,6 @@ async def test_tc02_online_order_bank_qr_webhook_callback_and_idempotency(
         assert pay_data["qr_url"] is not None
         assert order_data["order_code"] in pay_data["qr_content"]
 
-        # 3. Gửi webhook callback SUCCEEDED
         cb_payload = {
             "payment_id": payment_id,
             "provider_event_id": f"EVT-QA-{uuid4()}",
@@ -299,7 +299,6 @@ async def test_tc02_online_order_bank_qr_webhook_callback_and_idempotency(
         assert cb1.status_code == 200
         assert cb1.json()["status"] == "SUCCEEDED"
 
-        # 4. Kiểm tra Order Service đã tự động chuyển sang PAID
         ord_after = await client.get(
             f"{ORDER_BASE_URL}/api/v1/orders/{order_id}",
             headers=_headers("STAFF"),
@@ -308,7 +307,6 @@ async def test_tc02_online_order_bank_qr_webhook_callback_and_idempotency(
         assert ord_after.json()["status"] == "PAID"
         assert ord_after.json()["payment_status"] == "PAID"
 
-        # 5. Gửi lặp lại đúng webhook callback đó -> idempotent, trả 200 không lỗi
         cb2 = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments/callback",
             headers={"X-Internal-Key": INTERNAL_KEY},
@@ -375,7 +373,6 @@ async def test_tc04_reject_mismatched_amount_and_duplicate_paid_order(
         assert create_ord.status_code == 201
         order_id = create_ord.json()["id"]
 
-        # Cố tình gửi sai số tiền (99,000 thay vì 150,000)
         wrong_amt = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments",
             headers={**_headers("STAFF"), "Idempotency-Key": f"qa-e2e-wrong-{uuid4()}"},
@@ -387,7 +384,6 @@ async def test_tc04_reject_mismatched_amount_and_duplicate_paid_order(
         )
         assert wrong_amt.status_code in (400, 422)
 
-        # Thanh toán đúng số tiền và confirm
         ok_pay = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments",
             headers={**_headers("STAFF"), "Idempotency-Key": f"qa-e2e-ok-{uuid4()}"},
@@ -399,7 +395,6 @@ async def test_tc04_reject_mismatched_amount_and_duplicate_paid_order(
             headers=_headers("STAFF"),
         )
 
-        # Cố tình tạo thêm giao dịch mới cho đơn đã PAID -> bị chặn
         dup_pay = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments",
             headers={**_headers("STAFF"), "Idempotency-Key": f"qa-e2e-dup-{uuid4()}"},
@@ -482,7 +477,6 @@ async def test_tc06_refund_rbac_and_full_refund_sync(live_order_payment_services
             headers=_headers("STAFF"),
         )
 
-        # STAFF không được phép hoàn tiền -> 403
         staff_refund = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments/{payment_id}/refund",
             headers={**_headers("STAFF"), "Idempotency-Key": f"qa-e2e-ref-deny-{uuid4()}"},
@@ -490,7 +484,6 @@ async def test_tc06_refund_rbac_and_full_refund_sync(live_order_payment_services
         )
         assert staff_refund.status_code == 403
 
-        # MANAGER hoàn tiền toàn phần 150,000.00 -> 201 và Order chuyển REFUNDED
         mgr_refund = await client.post(
             f"{PAYMENT_BASE_URL}/api/v1/payments/{payment_id}/refund",
             headers={**_headers("MANAGER"), "Idempotency-Key": f"qa-e2e-ref-ok-{uuid4()}"},
@@ -508,3 +501,124 @@ async def test_tc06_refund_rbac_and_full_refund_sync(live_order_payment_services
         )
         assert ord_after.status_code == 200
         assert ord_after.json()["payment_status"] == "REFUNDED"
+
+
+@pytest.mark.asyncio
+async def test_tc07_healthchecks_and_customers_crud(live_order_payment_services):
+    """TC-07: Kiểm tra /health của 2 service & CRUD khách hàng, địa chỉ, trùng SĐT (409)."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        h_ord = await client.get(f"{ORDER_BASE_URL}/api/v1/orders/health")
+        assert h_ord.status_code == 200
+        h_pay = await client.get(f"{PAYMENT_BASE_URL}/api/v1/payments/health")
+        assert h_pay.status_code == 200
+
+        c_resp = await client.post(
+            f"{ORDER_BASE_URL}/api/v1/customers",
+            headers=_headers("STAFF"),
+            json={
+                "full_name": "Lê Thị Kiểm Thử",
+                "phone": "0988777666",
+                "email": "qa_customer@fruitstore.vn",
+            },
+        )
+        assert c_resp.status_code == 201
+        cust_id = c_resp.json()["id"]
+
+        dup_resp = await client.post(
+            f"{ORDER_BASE_URL}/api/v1/customers",
+            headers=_headers("STAFF"),
+            json={"full_name": "Khách Trùng SĐT QA", "phone": "0988777666"},
+        )
+        assert dup_resp.status_code == 409
+        assert dup_resp.json()["code"] == "PHONE_ALREADY_EXISTS"
+
+        addr_resp = await client.post(
+            f"{ORDER_BASE_URL}/api/v1/customers/{cust_id}/addresses",
+            headers=_headers("STAFF"),
+            json={
+                "recipient_name": "Lê Thị Kiểm Thử",
+                "recipient_phone": "0988777666",
+                "address_line": "88 Nguyễn Tất Thành",
+                "city": "Quy Nhơn",
+                "is_default": True,
+            },
+        )
+        assert addr_resp.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_tc08_sprint2_rbac_matrix_enforcement(live_order_payment_services):
+    """TC-08: Kiểm chứng ma trận phân quyền RBAC Mục 5 hợp đồng DTO (WAREHOUSE, CUSTOMER, STAFF)."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        # WAREHOUSE bị chặn ở cả Order và Payment (403)
+        wh_ord = await client.get(
+            f"{ORDER_BASE_URL}/api/v1/orders", headers=_headers("WAREHOUSE")
+        )
+        assert wh_ord.status_code == 403
+
+        wh_pay = await client.get(
+            f"{PAYMENT_BASE_URL}/api/v1/payments", headers=_headers("WAREHOUSE")
+        )
+        assert wh_pay.status_code == 403
+
+        # CUSTOMER không được tạo đơn kênh POS (403) và không được xem danh sách Payment (403)
+        cust_pos = await client.post(
+            f"{ORDER_BASE_URL}/api/v1/orders",
+            headers={**_headers("CUSTOMER"), "Idempotency-Key": f"qa-e2e-rbac-{uuid4()}"},
+            json={
+                "channel": "POS",
+                "items": [{"product_id": SAMPLE_PRODUCT_ID, "quantity": "1.000"}],
+            },
+        )
+        assert cust_pos.status_code == 403
+
+        cust_pay = await client.get(
+            f"{PAYMENT_BASE_URL}/api/v1/payments", headers=_headers("CUSTOMER")
+        )
+        assert cust_pay.status_code == 403
+
+        # STAFF không được gọi API vận hành expire-overdue (403)
+        staff_exp = await client.post(
+            f"{ORDER_BASE_URL}/api/v1/orders/expire-overdue",
+            headers=_headers("STAFF"),
+        )
+        assert staff_exp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_tc09_manager_expire_overdue_orders_endpoint(live_order_payment_services):
+    """TC-09: Quyền MANAGER gọi POST /orders/expire-overdue trả về cấu trúc hợp lệ (200)."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(
+            f"{ORDER_BASE_URL}/api/v1/orders/expire-overdue",
+            headers=_headers("MANAGER"),
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "expired_count" in body
+        assert "expired_order_ids" in body
+
+
+@pytest.mark.asyncio
+async def test_tc10_gateway_routing_and_internal_route_block():
+    """TC-10: Kiểm tra qua API Gateway (:8000) & xác nhận chặn route /internal/* (403)."""
+    async with httpx.AsyncClient(base_url=GATEWAY_URL, timeout=10.0) as client:
+        try:
+            h_ord = await client.get("/api/v1/orders/health")
+        except httpx.ConnectError:
+            pytest.skip(f"Gateway chưa chạy tại {GATEWAY_URL} — bỏ qua khi chạy offline")
+
+        assert h_ord.status_code == 200
+        h_pay = await client.get("/api/v1/payments/health")
+        assert h_pay.status_code == 200
+
+        # Gateway bắt buộc chặn route nội bộ /internal/* từ bên ngoài (403)
+        blocked_internal = await client.get(
+            "/api/v1/orders/internal/11111111-1111-1111-1111-111111111111",
+            headers={"X-Internal-Key": INTERNAL_KEY},
+        )
+        assert blocked_internal.status_code == 403
+
+        # Truy cập /api/v1/orders không có JWT -> 401
+        unauth_orders = await client.get("/api/v1/orders")
+        assert unauth_orders.status_code == 401

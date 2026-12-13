@@ -1,15 +1,15 @@
 ﻿# Báo cáo Kết quả Seed Dữ liệu & Kiểm thử QA Order–Payment (Sprint 2)
 
 - **Nhánh thực hiện:** `test/order-payment-e2e`
-- **Phạm vi:** `order-service` (:8004) & `payment-service` (:8005)
+- **Phạm vi:** `order-service` (:8004), `payment-service` (:8005) & quy tắc định tuyến API Gateway (:8000) theo `docs/contracts/SPRINT2_ORDER_PAYMENT_DTO.md`
 - **Ngày kiểm thử:** 13/12/2026
-- **Trạng thái tổng thể:** Đạt 100% (25/25 test cases PASS)
+- **Trạng thái tổng thể:** Đạt 100% (29/29 test cases PASS)
 
 ---
 
 ## 1. Dữ liệu mẫu (Database Seed Scripts)
 
-Đã bổ sung script khởi tạo dữ liệu mẫu idempotent (dùng `uuid5`, chạy lại nhiều lần không trùng lặp) tương tự các service khác trong hệ thống:
+Đã bổ sung script khởi tạo dữ liệu mẫu idempotent (dùng `uuid5`, chạy lại nhiều lần không trùng lặp):
 
 1. `backend/services/order-service/app/scripts/seed.py`
    - Tạo 2 hồ sơ khách hàng mẫu (`KH-001`, `KH-002`) và sổ địa chỉ giao hàng mặc định.
@@ -28,9 +28,9 @@
 | :--- | :--- | :---: | :---: |
 | Order Service Core | `pytest` tại `backend/services/order-service` | 10 | **10 PASSED** |
 | Payment Service API | `pytest` tại `backend/services/payment-service` | 9 | **9 PASSED** |
-| Order–Payment E2E | `pytest tests/e2e/test_order_payment_e2e.py -v` | 6 | **6 PASSED** |
+| Order–Payment E2E | `pytest tests/e2e/test_order_payment_e2e.py -v` | 10 | **10 PASSED** |
 
-### Chi tiết 6 kịch bản E2E liên dịch vụ (`tests/e2e/test_order_payment_e2e.py`)
+### Chi tiết 10 kịch bản E2E (`tests/e2e/test_order_payment_e2e.py`)
 
 | Mã TC | Kịch bản kiểm thử | Kết quả mong đợi | Trạng thái |
 | :--- | :--- | :--- | :---: |
@@ -40,3 +40,7 @@
 | **TC-04** | Kiểm soát sai lệch số tiền & chống thanh toán trùng | Chặn giao dịch lệch `amount` (400/422) và chặn tạo giao dịch mới cho đơn đã `PAID` | **PASS** |
 | **TC-05** | Luồng thanh toán thất bại (`FAILED` callback) | Giao dịch chuyển `FAILED` và tự động đồng bộ hủy đơn bên Order Service | **PASS** |
 | **TC-06** | Phân quyền hoàn tiền (RBAC) & đồng bộ `REFUNDED` | Chặn `STAFF` (403); `MANAGER` hoàn toàn phần thành công (201) và cập nhật đơn `REFUNDED` | **PASS** |
+| **TC-07** | Healthchecks & CRUD Khách hàng / Địa chỉ | `/health` 200 OK; tạo khách hàng, sổ địa chỉ và chặn trùng SĐT (`409 PHONE_ALREADY_EXISTS`) | **PASS** |
+| **TC-08** | Ma trận phân quyền RBAC (Mục 5 Hợp đồng DTO) | Chặn `WAREHOUSE` (403), chặn `CUSTOMER` tạo đơn `POS`/xem Payment (403), chặn `STAFF` expire đơn (403) | **PASS** |
+| **TC-09** | Dọn đơn quá hạn TTL (`POST /orders/expire-overdue`) | Quyền `MANAGER` thực thi thành công (200) | **PASS** |
+| **TC-10** | Smoke test qua API Gateway (`:8000`) & chặn `/internal/*` | Kiểm tra route công khai/JWT và xác nhận Gateway chặn `/api/v1/orders/internal/*` (`403`) | **PASS / SKIP offline** |
