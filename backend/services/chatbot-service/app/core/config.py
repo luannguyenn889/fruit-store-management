@@ -25,6 +25,7 @@ class ChatbotSettings(BaseSettings):
 
     CATALOG_SERVICE_URL: str = "http://localhost:8002"
     INVENTORY_SERVICE_URL: str = "http://localhost:8003"
+    ORDER_SERVICE_URL: str = "http://localhost:8004"
 
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"

@@ -6,6 +6,7 @@ Nhiệm vụ: Thực thi các Tool (Function Calling) gọi sang `Catalog Servic
           và phân quyền RBAC nghiêm ngặt cho các nghiệp vụ kho nội bộ.
 """
 
+import asyncio
 import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
@@ -477,6 +478,45 @@ class ToolExecutor:
         except httpx.RequestError as exc:
             return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
 
+    async def _fetch_lot_meta(self, lot_id: str) -> Tuple[str, Dict[str, Any]]:
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.INVENTORY_SERVICE_URL}/api/v1/inventory/lots/{lot_id}",
+                headers=self._internal_headers(),
+            )
+            if resp.status_code == 200:
+                return lot_id, resp.json()
+        except httpx.RequestError:
+            pass
+        return lot_id, {}
+
+    async def _fetch_product_meta(self, product_id: str) -> Tuple[str, Dict[str, Any]]:
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.CATALOG_SERVICE_URL}/api/v1/catalog/products/{product_id}",
+                headers=self._internal_headers(),
+            )
+            if resp.status_code == 200:
+                return product_id, resp.json()
+        except httpx.RequestError:
+            pass
+        return product_id, {}
+
+    async def _fetch_order_code(self, order_id: str) -> Tuple[str, Optional[str]]:
+        try:
+            client = get_shared_http_client()
+            resp = await client.get(
+                f"{settings.ORDER_SERVICE_URL}/api/v1/orders/{order_id}",
+                headers=self._internal_headers(),
+            )
+            if resp.status_code == 200:
+                return order_id, resp.json().get("order_code")
+        except httpx.RequestError:
+            pass
+        return order_id, None
+
     async def _get_stock_movements(
         self,
         product_id: Optional[str] = None,
@@ -497,6 +537,66 @@ class ToolExecutor:
             )
             if resp.status_code != 200:
                 return {"error": f"INVENTORY_HTTP_{resp.status_code}"}
-            return resp.json()
+            data = resp.json()
         except httpx.RequestError as exc:
             return {"error": "INVENTORY_UNAVAILABLE", "detail": str(exc)}
+
+        raw_items = data.get("items", [])
+        if not isinstance(raw_items, list) or not raw_items:
+            return data
+
+        lot_ids = list({str(m["lot_id"]) for m in raw_items if m.get("lot_id")})
+        order_ids = list(
+            {
+                str(m["reference_id"])
+                for m in raw_items
+                if str(m.get("reference_type") or "").upper() == "ORDER" and m.get("reference_id")
+            }
+        )
+
+        lot_results, order_results = await asyncio.gather(
+            asyncio.gather(*(self._fetch_lot_meta(lid) for lid in lot_ids)),
+            asyncio.gather(*(self._fetch_order_code(oid) for oid in order_ids)),
+        )
+        lot_map: Dict[str, Dict[str, Any]] = dict(lot_results)
+        order_map: Dict[str, Optional[str]] = dict(order_results)
+
+        product_ids = list(
+            {
+                str(lot["product_id"])
+                for lot in lot_map.values()
+                if lot.get("product_id")
+            }
+        )
+        prod_results = await asyncio.gather(*(self._fetch_product_meta(pid) for pid in product_ids))
+        prod_map: Dict[str, Dict[str, Any]] = dict(prod_results)
+
+        enriched_items: List[Dict[str, Any]] = []
+        for m in raw_items:
+            lot = lot_map.get(str(m.get("lot_id") or ""), {})
+            prod = prod_map.get(str(lot.get("product_id") or ""), {})
+            if prod:
+                self._upsert_product_card(prod)
+            ref_type = str(m.get("reference_type") or "").upper()
+            ref_id = str(m.get("reference_id") or "")
+            order_code = order_map.get(ref_id) if ref_type == "ORDER" and ref_id else None
+
+            entry: Dict[str, Any] = {
+                "created_at": m.get("created_at"),
+                "movement_type": m.get("movement_type"),
+                "product_name": prod.get("name"),
+                "sku": prod.get("sku"),
+                "unit": prod.get("unit"),
+                "lot_code": lot.get("lot_code"),
+                "quantity_change": m.get("quantity_change"),
+                "reference_type": m.get("reference_type"),
+                "reason": m.get("reason"),
+            }
+            if order_code:
+                entry["order_code"] = order_code
+            enriched_items.append(entry)
+
+        return {
+            "total": data.get("total", len(enriched_items)),
+            "items": enriched_items,
+        }

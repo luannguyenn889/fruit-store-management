@@ -1,10 +1,12 @@
 from datetime import date
-from typing import Optional
+from typing import Dict, Optional, Tuple
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import Actor, require_roles, verify_internal_key
 from app.db.session import get_db
 from app.schemas.lot import (
@@ -42,6 +44,47 @@ async def get_stock_summary(
     return await service.get_stock_summary(product_id=product_id)
 
 
+async def _fetch_catalog_product_map(
+    product_id: Optional[UUID] = None,
+) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
+    """Lấy ánh xạ `product_id -> (sku, name)` từ Catalog Service cho endpoint công khai."""
+    base_url = f"{settings.CATALOG_SERVICE_URL.rstrip('/')}{settings.API_V1_STR}/catalog/products"
+    headers = {"X-Internal-Key": settings.INTERNAL_API_KEY}
+    mapping: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            if product_id is not None:
+                resp = await client.get(f"{base_url}/{product_id}", headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    pid = str(data.get("id") or product_id)
+                    mapping[pid] = (data.get("sku"), data.get("name"))
+                return mapping
+
+            for page in range(1, 6):
+                resp = await client.get(
+                    base_url,
+                    headers=headers,
+                    params={"page": page, "size": 100},
+                )
+                if resp.status_code != 200:
+                    break
+                data = resp.json()
+                items = data.get("items", [])
+                for item in items:
+                    pid = str(item.get("id") or "").strip()
+                    if pid:
+                        mapping[pid] = (item.get("sku"), item.get("name"))
+                total = int(data.get("total") or 0)
+                if len(items) < 100 or page * 100 >= total:
+                    break
+    except httpx.RequestError:
+        pass
+
+    return mapping
+
+
 @router.get(
     "/stock/public",
     tags=["Stock Summary"],
@@ -53,12 +96,17 @@ async def get_public_stock_summary(
 ) -> dict:
     service = LotService(session)
     summary = await service.get_stock_summary(product_id=product_id)
+    catalog_map = (
+        await _fetch_catalog_product_map(product_id=product_id)
+        if summary.products
+        else {}
+    )
     return {
         "products": [
             {
                 "product_id": str(item.product_id),
-                "sku": item.sku,
-                "product_name": item.product_name,
+                "sku": catalog_map.get(str(item.product_id), (None, None))[0],
+                "product_name": catalog_map.get(str(item.product_id), (None, None))[1],
                 "available_quantity": str(item.available_quantity),
             }
             for item in summary.products
