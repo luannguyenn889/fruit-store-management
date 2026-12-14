@@ -522,8 +522,27 @@
   51%, 100% { opacity: 0.2; }
 }
 
-.error-actions {
+.error-recovery-box {
   margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(180, 35, 24, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.error-recovery-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #7A271A;
+}
+
+.error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .retry-btn {
@@ -542,6 +561,28 @@
 
 .retry-btn:hover {
   background-color: #FEE4E2;
+}
+
+.retry-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 35, 24, 0.22);
+  background-color: transparent;
+  color: #7A271A;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.retry-secondary-btn:hover {
+  background-color: rgba(180, 35, 24, 0.08);
+}
+
+.retry-secondary-btn:focus-visible {
+  outline: 2px solid var(--color-danger, #B42318);
+  outline-offset: 2px;
 }
 
 /* TOOL BADGES */

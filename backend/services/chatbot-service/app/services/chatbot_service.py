@@ -696,7 +696,7 @@ async def _run_gemini_conversation(
         system_instruction=_build_system_instruction(user_role),
         tools=tools,
         temperature=0.3,
-        max_output_tokens=700,
+        max_output_tokens=2048,
     )
 
     tool_logs: List[Dict[str, Any]] = []
@@ -718,6 +718,18 @@ async def _run_gemini_conversation(
         tool_parts, round_logs = await _execute_tools_parallel(executor, function_calls)
         tool_logs.extend(round_logs)
         contents.append(types.Content(role="user", parts=tool_parts))
+
+    # Lượt tổng hợp cuối không kèm tools để buộc AI trả lời từ dữ liệu đã tra cứu
+    synthesis_config = types.GenerateContentConfig(
+        system_instruction=_build_system_instruction(user_role),
+        temperature=0.3,
+        max_output_tokens=2048,
+    )
+    final_resp, _ = await _generate_with_fallback(client, contents, synthesis_config)
+    total_usage = _merge_usage(total_usage, _extract_usage(final_resp))
+    final_text = (getattr(final_resp, "text", None) or "").strip()
+    if final_text:
+        return final_text, tool_logs, total_usage
 
     return (
         "Tôi đã tra cứu nhiều bước nhưng chưa chốt được kết quả. Bạn hãy hỏi cụ thể hơn tên trái cây giúp tôi nhé.",
@@ -955,6 +967,7 @@ async def stream_chat(
     total_usage: Optional[Dict[str, int]] = None
     reply_chunks: List[str] = []
     aborted = False
+    stream_error_code: Optional[str] = None
 
     if prefilter_reply is not None:
         reply_chunks.append(prefilter_reply)
@@ -964,6 +977,7 @@ async def stream_chat(
             "Trợ lý AI chưa được cấu hình `GEMINI_API_KEY` ở máy chủ. "
             "Vui lòng thêm `GEMINI_API_KEY` vào file `.env` của `chatbot-service` để kích hoạt hội thoại thông minh."
         )
+        stream_error_code = "MISSING_API_KEY"
         reply_chunks.append(no_key_msg)
         yield _sse_event("delta", {"text": no_key_msg})
     else:
@@ -982,15 +996,17 @@ async def stream_chat(
             )
         )
 
+        system_instruction = _build_system_instruction(actor.role)
         config = types.GenerateContentConfig(
-            system_instruction=_build_system_instruction(actor.role),
+            system_instruction=system_instruction,
             tools=tools,
             temperature=0.3,
-            max_output_tokens=700,
+            max_output_tokens=2048,
         )
 
         try:
-            for _ in range(4):
+            exhausted_tool_rounds = False
+            for turn_idx in range(4):
                 if is_disconnected and await is_disconnected():
                     aborted = True
                     break
@@ -1022,15 +1038,41 @@ async def stream_chat(
                 tool_logs.extend(round_logs)
                 contents.append(types.Content(role="user", parts=tool_parts))
                 yield _sse_event("status", {"message": "Đang tổng hợp câu trả lời..."})
+                if turn_idx == 3:
+                    exhausted_tool_rounds = True
+
+            # Nếu hết 4 vòng tool mà chưa có text trả lời, chạy 1 lượt tổng hợp không kèm tools
+            if not aborted and exhausted_tool_rounds and not "".join(reply_chunks).strip():
+                synthesis_config = types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.3,
+                    max_output_tokens=2048,
+                )
+                async for part in _stream_turn_with_fallback(client, contents, synthesis_config):
+                    if is_disconnected and await is_disconnected():
+                        aborted = True
+                        break
+                    if part["type"] == "delta":
+                        reply_chunks.append(part["text"])
+                        yield _sse_event("delta", {"text": part["text"]})
+                    elif part["type"] == "turn_end":
+                        total_usage = _merge_usage(total_usage, part["usage"])
         except asyncio.CancelledError:
             aborted = True
         except Exception as exc:
+            err_str = str(exc)
+            stream_error_code = (
+                "RATE_LIMIT"
+                if ("429" in err_str or "RESOURCE_EXHAUSTED" in err_str)
+                else "GEMINI_ERROR"
+            )
             err_msg = _format_gemini_error(exc)
             reply_chunks.append(err_msg)
             yield _sse_event("delta", {"text": err_msg})
 
     reply_text = "".join(reply_chunks).strip()
     if not reply_text and not aborted:
+        stream_error_code = stream_error_code or "EMPTY_RESPONSE"
         reply_text = (
             "Tôi đã tra cứu nhiều bước nhưng chưa chốt được kết quả. Bạn hãy hỏi cụ thể hơn tên trái cây giúp tôi nhé."
             if tool_logs
@@ -1075,6 +1117,7 @@ async def stream_chat(
             "tools_used": tool_names,
             "recommended_products": [p.model_dump() for p in recommended],
             "suggestions": _build_dynamic_suggestions(actor.role, recommended, tool_logs),
+            "error_code": stream_error_code,
         },
     )
 
