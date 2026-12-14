@@ -85,6 +85,7 @@ export type ChatStreamEvent =
       tools_used: string[];
       recommended_products: RecommendedProduct[];
       suggestions: string[];
+      error_code?: string | null;
     };
 
 @Injectable({
@@ -195,7 +196,8 @@ export class ChatbotService {
             guest_token: parsed.guest_token || null,
             tools_used: parsed.tools_used || [],
             recommended_products: parsed.recommended_products || [],
-            suggestions: parsed.suggestions || []
+            suggestions: parsed.suggestions || [],
+            error_code: parsed.error_code || null
           });
         } else if (eventName === 'error') {
           throw new Error(parsed.message || 'Lỗi streaming Chatbot');

@@ -49,6 +49,8 @@ interface UiChatMessage {
   copied?: boolean;
   feedback?: 'up' | 'down' | null;
   isError?: boolean;
+  errorCode?: string | null;
+  recoveryHint?: string | null;
   retryPrompt?: string;
   retryImageBase64?: string | null;
   retryImageMime?: string | null;
@@ -250,11 +252,19 @@ export class ChatWidgetComponent implements OnDestroy {
   }
 
   private getRoleSuggestions(roleKey: 'WAREHOUSE' | 'MANAGER' | 'STAFF' | 'CUSTOMER'): string[] {
-    if (roleKey === 'WAREHOUSE') {
+    const route = (this.currentRoute() || '').split('?')[0];
+    if (roleKey === 'WAREHOUSE' || route.startsWith('/inventory')) {
       return [
         'Có lô trái cây nào sắp hết hạn trong 3 ngày tới?',
         'Mặt hàng nào đang tồn kho thấp cần nhập thêm?',
         'Xem nhật ký biến động kho gần đây'
+      ];
+    }
+    if (roleKey === 'MANAGER' && route.startsWith('/catalog')) {
+      return [
+        'Liệt kê các danh mục và sản phẩm đang mở bán',
+        'Mặt hàng nào sắp hết tồn kho?',
+        'Kiểm tra tồn kho và giá Xoài cát Hòa Lộc'
       ];
     }
     if (roleKey === 'MANAGER') {
@@ -264,7 +274,7 @@ export class ChatWidgetComponent implements OnDestroy {
         'Liệt kê các danh mục và sản phẩm đang mở bán'
       ];
     }
-    if (roleKey === 'STAFF') {
+    if (roleKey === 'STAFF' || route.startsWith('/pos')) {
       return [
         'Xoài cát Hòa Lộc giá và mã SKU là gì?',
         'Kiểm tra tồn kho Dâu tây tại cửa hàng',
@@ -301,6 +311,8 @@ export class ChatWidgetComponent implements OnDestroy {
       createdAt?: string;
       feedback?: 'up' | 'down' | null;
       isError?: boolean;
+      errorCode?: string | null;
+      recoveryHint?: string | null;
       retryPrompt?: string;
       retryImageBase64?: string | null;
       retryImageMime?: string | null;
@@ -318,6 +330,8 @@ export class ChatWidgetComponent implements OnDestroy {
       timestamp: this.nowLabel(options?.createdAt),
       feedback: options?.feedback ?? null,
       isError: options?.isError,
+      errorCode: options?.errorCode ?? null,
+      recoveryHint: options?.recoveryHint ?? null,
       retryPrompt: options?.retryPrompt,
       retryImageBase64: options?.retryImageBase64,
       retryImageMime: options?.retryImageMime
@@ -780,25 +794,46 @@ export class ChatWidgetComponent implements OnDestroy {
       .pipe(
         finalize(() => {
           this.flushPendingStreamText();
-          if (!this.streamDoneReceived && !this.streamStoppedByUser && !accumulated) {
+          if (!this.streamDoneReceived && !this.streamStoppedByUser) {
             this.hasStreamError.set(true);
-            const hasErrAlready = this.messages().some(
-              (m, idx, arr) => idx === arr.length - 1 && m.isError
-            );
-            if (!hasErrAlready) {
-              this.messages.update(list => [
-                ...list,
-                this.createMessage(
-                  'assistant',
-                  'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.',
-                  {
-                    isError: true,
-                    retryPrompt: question,
-                    retryImageBase64: imgB64,
-                    retryImageMime: imgMime
-                  }
+            if (!accumulated) {
+              const hasErrAlready = this.messages().some(
+                (m, idx, arr) => idx === arr.length - 1 && m.isError
+              );
+              if (!hasErrAlready) {
+                this.messages.update(list => [
+                  ...list,
+                  this.createMessage(
+                    'assistant',
+                    'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.',
+                    {
+                      isError: true,
+                      errorCode: 'STREAM_INTERRUPTED',
+                      recoveryHint: 'Mất kết nối trước khi nhận được phản hồi.',
+                      retryPrompt: question,
+                      retryImageBase64: imgB64,
+                      retryImageMime: imgMime
+                    }
+                  )
+                ]);
+              }
+            } else if (assistantId) {
+              const targetId = assistantId;
+              this.messages.update(list =>
+                list.map(m =>
+                  m.id === targetId
+                    ? {
+                        ...m,
+                        isError: true,
+                        errorCode: 'STREAM_TRUNCATED',
+                        recoveryHint: 'Phản hồi bị ngắt giữa chừng trước khi hoàn tất.',
+                        retryPrompt: question,
+                        retryImageBase64: imgB64,
+                        retryImageMime: imgMime
+                      }
+                    : m
                 )
-              ]);
+              );
             }
           }
           this.isSending.set(false);
@@ -832,6 +867,16 @@ export class ChatWidgetComponent implements OnDestroy {
             if (evt.guest_token) {
               this.guestToken.set(evt.guest_token);
             }
+            const errCode = evt.error_code || null;
+            if (errCode) {
+              this.hasStreamError.set(true);
+            }
+            const recoveryHint =
+              errCode === 'RATE_LIMIT'
+                ? 'Hạn mức AI tạm thời đạt giới hạn — hãy đợi vài giây rồi bấm Thử lại.'
+                : errCode
+                  ? 'Không thể hoàn tất phản hồi từ AI. Bạn có thể thử lại.'
+                  : null;
             if (assistantId) {
               const targetId = assistantId;
               this.messages.update(list =>
@@ -841,7 +886,17 @@ export class ChatWidgetComponent implements OnDestroy {
                         ...m,
                         messageId: evt.message_id ?? m.messageId,
                         toolsUsed: evt.tools_used,
-                        recommendedProducts: evt.recommended_products
+                        recommendedProducts: evt.recommended_products,
+                        ...(errCode
+                          ? {
+                              isError: true,
+                              errorCode: errCode,
+                              recoveryHint,
+                              retryPrompt: question,
+                              retryImageBase64: imgB64,
+                              retryImageMime: imgMime
+                            }
+                          : {})
                       }
                     : m
                 )

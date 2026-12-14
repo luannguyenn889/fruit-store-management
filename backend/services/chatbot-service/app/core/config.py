@@ -28,8 +28,8 @@ class ChatbotSettings(BaseSettings):
     ORDER_SERVICE_URL: str = "http://localhost:8004"
 
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
-    GEMINI_FALLBACK_MODELS: str = "gemini-2.5-flash-lite,gemini-2.0-flash"
+    GEMINI_MODEL: str = "gemini-2.5-flash-lite"
+    GEMINI_FALLBACK_MODELS: str = "gemini-2.5-flash,gemini-2.0-flash,gemini-2.0-flash-lite"
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -354,9 +354,28 @@ class ToolExecutor:
                 filtered = [
                     p
                     for p in filtered
-                    if norm_kw in normalize_vi_text(str(p.get("product_name", "")))
-                    or norm_kw in normalize_vi_text(str(p.get("sku", "")))
+                    if norm_kw in normalize_vi_text(str(p.get("product_name") or ""))
+                    or norm_kw in normalize_vi_text(str(p.get("sku") or ""))
                 ]
+                # Fallback join từ Catalog nếu Inventory chưa trả kèm product_name/sku
+                if not filtered:
+                    stock_by_pid = {
+                        str(p.get("product_id")): p
+                        for p in products
+                        if p.get("product_id")
+                    }
+                    cat_res = await self._search_products(query=keyword, limit=15)
+                    for cp in cat_res.get("products", []):
+                        cpid = str(cp.get("id") or "")
+                        st = stock_by_pid.get(cpid)
+                        filtered.append(
+                            {
+                                "product_id": cpid,
+                                "sku": cp.get("sku"),
+                                "product_name": cp.get("name"),
+                                "available_quantity": st.get("available_quantity") if st else "0",
+                            }
+                        )
 
         result_items = []
         for p in filtered[:15]:
