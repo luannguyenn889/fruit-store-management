@@ -78,6 +78,23 @@ class PaymentCallbackRequest(BaseModel):
     raw_payload: Optional[Dict[str, Any]] = None
 
 
+class SePayWebhookPayload(BaseModel):
+    """Payload webhook từ SePay khi có biến động số dư ngân hàng."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: int
+    gateway: Optional[str] = None
+    transactionDate: Optional[str] = None
+    accountNumber: Optional[str] = None
+    code: Optional[str] = None
+    content: Optional[str] = None
+    transferType: Literal["in", "out"]
+    transferAmount: Decimal = Field(gt=Decimal("0"))
+    referenceCode: Optional[str] = None
+    description: Optional[str] = None
+
+
 class RefundCreateRequest(BaseModel):
     """Payload yêu cầu hoàn tiền (`POST /api/v1/payments/{id}/refund`)."""
 

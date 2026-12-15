@@ -4,6 +4,7 @@ Nhiệm vụ: Thực hiện toàn bộ truy vấn SQLAlchemy 2.0 Async cho `paym
           và `payment_events` trong `fruitstore_payment_db`.
 """
 
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional, Tuple
@@ -80,6 +81,27 @@ class PaymentRepository:
             stmt = stmt.with_for_update()
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def find_pending_by_transfer_text(
+        self, text_value: str, for_update: bool = False
+    ) -> Optional[Payment]:
+        """Tìm giao dịch `PENDING` khớp `order_code` trong nội dung chuyển khoản (bỏ qua ký tự phân cách)."""
+        normalized_text = re.sub(r"[^A-Z0-9]", "", text_value.upper())
+        if not normalized_text:
+            return None
+
+        stmt = (
+            select(Payment)
+            .where(Payment.status == "PENDING")
+            .order_by(Payment.created_at.desc())
+            .limit(200)
+        )
+        result = await self.session.execute(stmt)
+        for candidate in result.scalars().all():
+            normalized_code = re.sub(r"[^A-Z0-9]", "", candidate.order_code.upper())
+            if normalized_code and normalized_code in normalized_text:
+                return await self.get_by_id(candidate.id, for_update=for_update)
+        return None
 
     async def get_event_by_provider_event_id(
         self, provider_event_id: str

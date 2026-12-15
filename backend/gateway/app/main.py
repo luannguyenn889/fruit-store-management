@@ -162,7 +162,10 @@ def is_public_route(method: str, path: str) -> bool:
         return True
     if upper_method == "GET" and normalized_path == "/api/v1/payments/health":
         return True
-    if upper_method == "POST" and normalized_path == "/api/v1/payments/callback":
+    if upper_method == "POST" and normalized_path in {
+        "/api/v1/payments/callback",
+        "/api/v1/payments/callback/sepay",
+    }:
         return True
     if upper_method == "GET" and normalized_path == "/api/v1/reports/health":
         return True

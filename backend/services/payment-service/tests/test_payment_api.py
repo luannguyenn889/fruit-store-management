@@ -15,7 +15,11 @@ Nhiệm vụ: Kiểm thử tự động toàn diện cho Payment Service (TV3 - 
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
+import hmac
+import json
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
 
@@ -579,3 +583,86 @@ async def test_list_detail_events_and_read_rbac(test_ctx) -> None:
     assert events_resp.status_code == 200
     assert len(events_resp.json()) == 1
     assert events_resp.json()[0]["event_type"] == "CREATED"
+
+
+@pytest.mark.asyncio
+async def test_sepay_webhook_hmac_verification_and_idempotency(
+    test_ctx,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kiểm thử webhook SePay: verify HMAC-SHA256, khớp order_code mất dấu gạch, idempotent."""
+    client, order_client = test_ctx
+    monkeypatch.setattr(settings, "SEPAY_WEBHOOK_SECRET", "whsec_test_secret_123")
+
+    order_id = order_client.seed_order(
+        order_code="ORD-2026-8888",
+        total_amount="125000.00",
+        customer_user_id=CUSTOMER_ID,
+    )
+    created = (
+        await client.post(
+            "/api/v1/payments",
+            headers={**STAFF_HEADERS, "Idempotency-Key": "sepay-test-001"},
+            json={"order_id": str(order_id), "method": "BANK_QR"},
+        )
+    ).json()
+    payment_id = created["id"]
+
+    sepay_payload = {
+        "id": 998877,
+        "gateway": "MBBank",
+        "transactionDate": "2026-12-15 07:55:00",
+        "accountNumber": "0123456789",
+        "content": "MBVCB.123456.ORD20268888.CT",
+        "transferType": "in",
+        "transferAmount": 125000,
+        "referenceCode": "FT2634912345",
+    }
+    raw_body = json.dumps(sepay_payload, separators=(",", ":")).encode("utf-8")
+    ts = str(int(time.time()))
+    sig_hex = hmac.new(
+        b"whsec_test_secret_123",
+        f"{ts}.{raw_body.decode('utf-8')}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    bad_resp = await client.post(
+        "/api/v1/payments/callback/sepay",
+        headers={
+            **PUBLIC_GATEWAY_HEADERS,
+            "Content-Type": "application/json",
+            "X-SePay-Timestamp": ts,
+            "X-SePay-Signature": "sha256=deadbeef",
+        },
+        content=raw_body,
+    )
+    assert bad_resp.status_code == 401
+
+    ok_resp = await client.post(
+        "/api/v1/payments/callback/sepay",
+        headers={
+            **PUBLIC_GATEWAY_HEADERS,
+            "Content-Type": "application/json",
+            "X-SePay-Timestamp": ts,
+            "X-SePay-Signature": f"sha256={sig_hex}",
+        },
+        content=raw_body,
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["status"] == "SUCCEEDED"
+    assert ok_resp.json()["payment_id"] == payment_id
+    assert len(order_client.mark_paid_calls) == 1
+
+    dup_resp = await client.post(
+        "/api/v1/payments/callback/sepay",
+        headers={
+            **PUBLIC_GATEWAY_HEADERS,
+            "Content-Type": "application/json",
+            "X-SePay-Timestamp": ts,
+            "X-SePay-Signature": f"sha256={sig_hex}",
+        },
+        content=raw_body,
+    )
+    assert dup_resp.status_code == 200
+    assert dup_resp.json()["duplicate"] is True
+    assert len(order_client.mark_paid_calls) == 1

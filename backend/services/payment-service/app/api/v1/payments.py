@@ -9,13 +9,15 @@ Nhiệm vụ: Định nghĩa các REST API endpoints cho Payment Service (`/api/
 """
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Header, Query, Request, status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import Actor, require_roles, verify_internal_key
+from app.core.exceptions import AppError
 from app.db.session import get_db
 from app.schemas.payment import (
     PaymentCallbackRequest,
@@ -26,6 +28,7 @@ from app.schemas.payment import (
     PaymentResponse,
     RefundCreateRequest,
     RefundResponse,
+    SePayWebhookPayload,
 )
 from app.services.payment_service import OrderServiceClient, PaymentService
 
@@ -85,6 +88,41 @@ async def payment_callback(
     """Nhận callback từ cổng thanh toán (công khai qua Gateway), xử lý idempotent và đồng bộ Order."""
     service = PaymentService(session, order_client=order_client)
     return await service.process_callback(
+        payload,
+        request_id=_get_request_id(request),
+    )
+
+
+@router.post(
+    "/callback/sepay",
+    summary="Webhook nhận thông báo giao dịch từ SePay (HMAC-SHA256)",
+)
+async def sepay_webhook_callback(
+    request: Request,
+    x_sepay_signature: Optional[str] = Header(default=None, alias="X-SePay-Signature"),
+    x_sepay_timestamp: Optional[str] = Header(default=None, alias="X-SePay-Timestamp"),
+    session: AsyncSession = Depends(get_db),
+    order_client: OrderServiceClient = Depends(get_order_client),
+) -> Dict[str, Any]:
+    """Xác thực chữ ký HMAC-SHA256 từ SePay và tự động xác nhận thanh toán đơn hàng."""
+    raw_body = await request.body()
+    PaymentService.verify_sepay_signature(
+        raw_body=raw_body,
+        signature_header=x_sepay_signature,
+        timestamp_header=x_sepay_timestamp,
+    )
+    try:
+        payload = SePayWebhookPayload.model_validate_json(raw_body)
+    except ValidationError as exc:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message="Payload webhook SePay không đúng định dạng.",
+            details=exc.errors(),
+        ) from exc
+
+    service = PaymentService(session, order_client=order_client)
+    return await service.process_sepay_webhook(
         payload,
         request_id=_get_request_id(request),
     )

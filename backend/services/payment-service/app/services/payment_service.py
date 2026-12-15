@@ -7,8 +7,11 @@ Nhiệm vụ: Xử lý nghiệp vụ thanh toán, xác nhận thu tiền, webhoo
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
+import hmac
 import logging
 from math import ceil
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 from uuid import UUID, uuid4
@@ -32,6 +35,7 @@ from app.schemas.payment import (
     PaymentSummaryResponse,
     RefundCreateRequest,
     RefundResponse,
+    SePayWebhookPayload,
 )
 
 logger = logging.getLogger("payment-service")
@@ -477,6 +481,147 @@ class PaymentService:
         refreshed = await self.repo.get_by_id(payment.id)
         return to_payment_response(refreshed)  # type: ignore[arg-type]
 
+    @staticmethod
+    def verify_sepay_signature(
+        raw_body: bytes,
+        signature_header: Optional[str],
+        timestamp_header: Optional[str],
+    ) -> None:
+        """Xác thực chữ ký `X-SePay-Signature` (HMAC-SHA256) từ SePay webhook."""
+        secret = (settings.SEPAY_WEBHOOK_SECRET or "").strip()
+        if not secret:
+            raise AppError(
+                status_code=503,
+                code="SEPAY_NOT_CONFIGURED",
+                message="Chưa cấu hình SEPAY_WEBHOOK_SECRET trên Payment Service.",
+            )
+        if not signature_header:
+            raise AppError(
+                status_code=401,
+                code="INVALID_WEBHOOK_SIGNATURE",
+                message="Thiếu header X-SePay-Signature.",
+            )
+
+        try:
+            raw_body_str = raw_body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AppError(
+                status_code=400,
+                code="INVALID_PAYLOAD",
+                message="Body webhook không hợp lệ (UTF-8).",
+            ) from exc
+
+        if timestamp_header:
+            try:
+                req_ts = int(timestamp_header)
+            except ValueError as exc:
+                raise AppError(
+                    status_code=400,
+                    code="INVALID_WEBHOOK_TIMESTAMP",
+                    message="X-SePay-Timestamp không hợp lệ.",
+                ) from exc
+            if abs(int(time.time()) - req_ts) > 300:
+                raise AppError(
+                    status_code=401,
+                    code="EXPIRED_WEBHOOK_SIGNATURE",
+                    message="Chữ ký webhook SePay đã hết hạn.",
+                )
+            signed_message = f"{timestamp_header}.{raw_body_str}"
+        else:
+            signed_message = raw_body_str
+
+        computed_hash = hmac.new(
+            secret.encode("utf-8"),
+            signed_message.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        expected_with_prefix = f"sha256={computed_hash}"
+        if not (
+            hmac.compare_digest(expected_with_prefix, signature_header)
+            or hmac.compare_digest(computed_hash, signature_header)
+        ):
+            raise AppError(
+                status_code=401,
+                code="INVALID_WEBHOOK_SIGNATURE",
+                message="Chữ ký webhook SePay không hợp lệ.",
+            )
+
+    async def process_sepay_webhook(
+        self,
+        payload: SePayWebhookPayload,
+        *,
+        request_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Xử lý webhook biến động số dư từ SePay và tự động gạch nợ đơn hàng."""
+        if payload.transferType != "in":
+            return {"success": True, "ignored": True, "reason": "OUTGOING_TRANSFER"}
+
+        provider_event_id = f"sepay:{payload.id}"
+        existing_event = await self.repo.get_event_by_provider_event_id(
+            provider_event_id
+        )
+        if existing_event:
+            return {
+                "success": True,
+                "duplicate": True,
+                "payment_id": str(existing_event.payment_id),
+            }
+
+        search_text = " ".join(
+            part for part in (payload.code, payload.content, payload.description) if part
+        )
+        payment = await self.repo.find_pending_by_transfer_text(
+            search_text, for_update=True
+        )
+        if not payment:
+            logger.info(
+                "Bỏ qua webhook SePay id=%s: không khớp giao dịch PENDING nào (content=%r)",
+                payload.id,
+                payload.content,
+            )
+            return {"success": True, "ignored": True, "reason": "PAYMENT_NOT_FOUND"}
+
+        received_amount = _quantize_money(payload.transferAmount)
+        if received_amount < payment.amount:
+            await self.repo.add_event(
+                PaymentEvent(
+                    payment_id=payment.id,
+                    event_type="CALLBACK_RECEIVED",
+                    provider_event_id=provider_event_id,
+                    raw_payload={
+                        **payload.model_dump(mode="json"),
+                        "ignored_reason": "UNDERPAID",
+                        "expected_amount": str(payment.amount),
+                        "received_amount": str(received_amount),
+                    },
+                )
+            )
+            await self.session.commit()
+            return {
+                "success": True,
+                "ignored": True,
+                "reason": "UNDERPAID",
+                "payment_id": str(payment.id),
+            }
+
+        updated = await self.process_callback(
+            PaymentCallbackRequest(
+                payment_id=payment.id,
+                order_id=payment.order_id,
+                provider_event_id=provider_event_id,
+                provider_transaction_id=payload.referenceCode or f"SEPAY-{payload.id}",
+                status="SUCCEEDED",
+                raw_payload=payload.model_dump(mode="json"),
+            ),
+            request_id=request_id,
+        )
+        return {
+            "success": True,
+            "payment_id": str(updated.id),
+            "order_id": str(updated.order_id),
+            "status": updated.status,
+        }
+
     async def process_callback(
         self,
         payload: PaymentCallbackRequest,
@@ -634,6 +779,147 @@ class PaymentService:
         await self.session.commit()
         refreshed = await self.repo.get_by_id(payment.id)
         return to_payment_response(refreshed)  # type: ignore[arg-type]
+
+    @staticmethod
+    def verify_sepay_signature(
+        raw_body: bytes,
+        signature_header: Optional[str],
+        timestamp_header: Optional[str],
+    ) -> None:
+        """Xác thực chữ ký `X-SePay-Signature` (HMAC-SHA256) từ SePay webhook."""
+        secret = (settings.SEPAY_WEBHOOK_SECRET or "").strip()
+        if not secret:
+            raise AppError(
+                status_code=503,
+                code="SEPAY_NOT_CONFIGURED",
+                message="Chưa cấu hình SEPAY_WEBHOOK_SECRET trên Payment Service.",
+            )
+        if not signature_header:
+            raise AppError(
+                status_code=401,
+                code="INVALID_WEBHOOK_SIGNATURE",
+                message="Thiếu header X-SePay-Signature.",
+            )
+
+        try:
+            raw_body_str = raw_body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AppError(
+                status_code=400,
+                code="INVALID_PAYLOAD",
+                message="Body webhook không hợp lệ (UTF-8).",
+            ) from exc
+
+        if timestamp_header:
+            try:
+                req_ts = int(timestamp_header)
+            except ValueError as exc:
+                raise AppError(
+                    status_code=400,
+                    code="INVALID_WEBHOOK_TIMESTAMP",
+                    message="X-SePay-Timestamp không hợp lệ.",
+                ) from exc
+            if abs(int(time.time()) - req_ts) > 300:
+                raise AppError(
+                    status_code=401,
+                    code="EXPIRED_WEBHOOK_SIGNATURE",
+                    message="Chữ ký webhook SePay đã hết hạn.",
+                )
+            signed_message = f"{timestamp_header}.{raw_body_str}"
+        else:
+            signed_message = raw_body_str
+
+        computed_hash = hmac.new(
+            secret.encode("utf-8"),
+            signed_message.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        expected_with_prefix = f"sha256={computed_hash}"
+        if not (
+            hmac.compare_digest(expected_with_prefix, signature_header)
+            or hmac.compare_digest(computed_hash, signature_header)
+        ):
+            raise AppError(
+                status_code=401,
+                code="INVALID_WEBHOOK_SIGNATURE",
+                message="Chữ ký webhook SePay không hợp lệ.",
+            )
+
+    async def process_sepay_webhook(
+        self,
+        payload: SePayWebhookPayload,
+        *,
+        request_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Xử lý webhook biến động số dư từ SePay và tự động gạch nợ đơn hàng."""
+        if payload.transferType != "in":
+            return {"success": True, "ignored": True, "reason": "OUTGOING_TRANSFER"}
+
+        provider_event_id = f"sepay:{payload.id}"
+        existing_event = await self.repo.get_event_by_provider_event_id(
+            provider_event_id
+        )
+        if existing_event:
+            return {
+                "success": True,
+                "duplicate": True,
+                "payment_id": str(existing_event.payment_id),
+            }
+
+        search_text = " ".join(
+            part for part in (payload.code, payload.content, payload.description) if part
+        )
+        payment = await self.repo.find_pending_by_transfer_text(
+            search_text, for_update=True
+        )
+        if not payment:
+            logger.info(
+                "Bỏ qua webhook SePay id=%s: không khớp giao dịch PENDING nào (content=%r)",
+                payload.id,
+                payload.content,
+            )
+            return {"success": True, "ignored": True, "reason": "PAYMENT_NOT_FOUND"}
+
+        received_amount = _quantize_money(payload.transferAmount)
+        if received_amount < payment.amount:
+            await self.repo.add_event(
+                PaymentEvent(
+                    payment_id=payment.id,
+                    event_type="CALLBACK_RECEIVED",
+                    provider_event_id=provider_event_id,
+                    raw_payload={
+                        **payload.model_dump(mode="json"),
+                        "ignored_reason": "UNDERPAID",
+                        "expected_amount": str(payment.amount),
+                        "received_amount": str(received_amount),
+                    },
+                )
+            )
+            await self.session.commit()
+            return {
+                "success": True,
+                "ignored": True,
+                "reason": "UNDERPAID",
+                "payment_id": str(payment.id),
+            }
+
+        updated = await self.process_callback(
+            PaymentCallbackRequest(
+                payment_id=payment.id,
+                order_id=payment.order_id,
+                provider_event_id=provider_event_id,
+                provider_transaction_id=payload.referenceCode or f"SEPAY-{payload.id}",
+                status="SUCCEEDED",
+                raw_payload=payload.model_dump(mode="json"),
+            ),
+            request_id=request_id,
+        )
+        return {
+            "success": True,
+            "payment_id": str(updated.id),
+            "order_id": str(updated.order_id),
+            "status": updated.status,
+        }
 
     async def refund_payment(
         self,

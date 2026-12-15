@@ -34,6 +34,9 @@ class PaymentSettings(BaseSettings):
     VIETQR_BANK_ID: str = "VCB"
     VIETQR_ACCOUNT_NO: str = "1029384756"
 
+    # Secret Key xác thực HMAC-SHA256 cho Webhook SePay (whsec_...)
+    SEPAY_WEBHOOK_SECRET: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
