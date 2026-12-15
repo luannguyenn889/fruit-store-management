@@ -514,7 +514,8 @@
           <div class="receipt-header">
             <div class="receipt-brand">FRESH ORCHARD</div>
             <div class="receipt-sub">Cửa hàng Trái cây Tươi</div>
-            <div class="receipt-divider">--------------------------------</div>
+            <div class="receipt-sub-detail">Hotline: 1900 6868 • TP. Hồ Chí Minh</div>
+            <div class="receipt-divider"></div>
             <div class="receipt-title">HÓA ĐƠN BÁN HÀNG</div>
           </div>
 
@@ -525,36 +526,44 @@
               <span>Khách hàng:</span>
               <span>{{ order.customer_name || selectedCustomer()?.full_name || 'Khách vãng lai' }}</span>
             </div>
+            <div><span>Kênh bán:</span> <span>Tại quầy</span></div>
             @if (receiptPayment(); as pay) {
-              <div><span>Thanh toán:</span> <span>{{ formatMethodLabel(pay.method) }}</span></div>
+              <div>
+                <span>Thanh toán:</span>
+                <span>{{ formatMethodLabel(pay.method) }}</span>
+              </div>
+              <div>
+                <span>Trạng thái:</span>
+                <strong class="receipt-paid-badge">ĐÃ THANH TOÁN</strong>
+              </div>
             }
           </div>
 
-          <div class="receipt-divider">--------------------------------</div>
+          <div class="receipt-divider"></div>
 
           <table class="receipt-table">
             <thead>
               <tr>
                 <th>Mặt hàng</th>
-                <th class="text-right">SL</th>
-                <th class="text-right">Thành tiền</th>
+                <th class="text-right receipt-col-qty">SL</th>
+                <th class="text-right receipt-col-amount">Thành tiền</th>
               </tr>
             </thead>
             <tbody>
               @for (item of order.items || []; track item.id) {
                 <tr>
                   <td>
-                    <div>{{ item.product_name_snapshot }}</div>
+                    <div class="receipt-item-name">{{ item.product_name_snapshot }}</div>
                     <div class="receipt-item-sub">{{ formatVnd(item.unit_price_snapshot) }}/{{ item.unit_snapshot }}</div>
                   </td>
-                  <td class="text-right">{{ formatQty(item.quantity) }}</td>
-                  <td class="text-right">{{ formatVnd(item.line_total) }}</td>
+                  <td class="text-right receipt-col-qty">{{ formatQty(item.quantity) }}</td>
+                  <td class="text-right receipt-col-amount">{{ formatVnd(item.line_total) }}</td>
                 </tr>
               }
             </tbody>
           </table>
 
-          <div class="receipt-divider">--------------------------------</div>
+          <div class="receipt-divider"></div>
 
           <div class="receipt-totals">
             <div><span>Tạm tính:</span> <span>{{ formatVnd(order.subtotal) }}</span></div>
@@ -571,7 +580,8 @@
           </div>
 
           <div class="receipt-footer">
-            Cảm ơn Quý khách và hẹn gặp lại!
+            <div>Cảm ơn Quý khách và hẹn gặp lại!</div>
+            <div class="receipt-footer-note">Vui lòng giữ hóa đơn để đối chiếu khi cần.</div>
           </div>
         </div>
 

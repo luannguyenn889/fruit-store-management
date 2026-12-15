@@ -637,12 +637,15 @@
 }
 
 .qr-image {
-  width: 240px;
-  height: 240px;
+  width: 320px;
+  max-width: 100%;
+  height: auto;
+  max-height: 380px;
   object-fit: contain;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  padding: 8px;
+  padding: 10px;
+  background-color: #ffffff;
 }
 
 .qr-hint {
@@ -670,11 +673,15 @@
   width: 100%;
   max-width: 80mm;
   margin: 0 auto;
-  padding: 12px;
+  padding: 16px 14px;
   border: 1px dashed var(--color-border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  color: var(--color-text-primary);
+  border-radius: var(--radius-md);
+  background-color: #ffffff;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #111827;
 }
 
 .receipt-header {
@@ -682,59 +689,136 @@
 }
 
 .receipt-brand {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #111827;
+}
+
+.receipt-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: #374151;
+}
+
+.receipt-sub-detail {
+  font-size: 11px;
+  color: #6b7280;
+  margin-top: 2px;
 }
 
 .receipt-title {
+  font-size: 13px;
   font-weight: 700;
-  margin: 4px 0;
+  letter-spacing: 0.03em;
+  margin: 4px 0 6px;
 }
 
 .receipt-divider {
-  text-align: center;
-  margin: 6px 0;
-  color: var(--color-text-muted);
+  border-top: 1px dashed #9ca3af;
+  margin: 10px 0;
+  height: 0;
 }
 
 .receipt-meta div,
 .receipt-totals div {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
   margin: 3px 0;
+}
+
+.receipt-meta div span:first-child,
+.receipt-totals div span:first-child {
+  color: #4b5563;
+}
+
+.receipt-paid-badge {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: #15803d;
 }
 
 .receipt-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
-.receipt-table th,
+.receipt-table th {
+  padding: 4px 0 6px;
+  border-bottom: 1px solid #d1d5db;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #374151;
+  text-align: left;
+}
+
 .receipt-table td {
-  padding: 4px 0;
+  padding: 6px 0;
   vertical-align: top;
   text-align: left;
+  border-bottom: 1px dotted #e5e7eb;
+}
+
+.receipt-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.receipt-col-qty {
+  width: 44px;
+  white-space: nowrap;
+}
+
+.receipt-col-amount {
+  white-space: nowrap;
+  padding-left: 8px !important;
 }
 
 .text-right {
   text-align: right !important;
 }
 
+.receipt-item-name {
+  font-weight: 600;
+  color: #111827;
+}
+
 .receipt-item-sub {
   font-size: 11px;
-  color: var(--color-text-secondary);
+  color: #6b7280;
+  margin-top: 1px;
 }
 
 .receipt-grand {
-  font-size: 14px;
-  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 800;
+  margin-top: 8px !important;
+  padding-top: 8px;
+  border-top: 1px solid #111827;
+  color: #111827;
+}
+
+.receipt-grand span:first-child {
+  color: #111827 !important;
 }
 
 .receipt-footer {
   text-align: center;
-  margin-top: 12px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px dashed #d1d5db;
   font-style: italic;
+  font-weight: 500;
+  color: #374151;
+}
+
+.receipt-footer-note {
+  font-size: 11px;
+  font-style: normal;
+  color: #6b7280;
+  margin-top: 2px;
 }
 
 @media (max-width: 1024px) {
@@ -752,13 +836,32 @@
     display: none !important;
   }
 
+  .receipt-modal-backdrop {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  .receipt-modal-panel {
+    max-width: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+  }
+
+  .receipt-modal-panel .modal-body {
+    padding: 0 !important;
+  }
+
   .receipt-print-area {
     position: static;
     width: 80mm;
     max-width: 80mm;
-    margin: 0;
-    border: none;
-    padding: 2mm;
+    margin: 10mm auto;
+    border: 1px solid #e5e7eb;
+    border-radius: 0;
+    padding: 6mm;
     color: #000000;
     background-color: #ffffff;
     page-break-inside: avoid;
