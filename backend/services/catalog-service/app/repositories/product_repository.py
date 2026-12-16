@@ -12,11 +12,12 @@ Nhiệm vụ: Thực hiện toàn bộ truy vấn SQLAlchemy 2.0 Async đối v�
 from decimal import Decimal
 from typing import List, Optional, Tuple
 from uuid import UUID
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.catalog import PriceHistory, Product, ProductImage
+from app.repositories.product_search import product_matches_keyword
 
 
 class ProductRepository:
@@ -86,14 +87,7 @@ class ProductRepository:
         """
         filters = []
         if q and q.strip():
-            keyword = f"%{q.strip()}%"
-            filters.append(
-                or_(
-                    Product.name.ilike(keyword),
-                    Product.sku.ilike(keyword),
-                    Product.origin.ilike(keyword),
-                )
-            )
+            filters.append(product_matches_keyword(q.strip(), self.session.get_bind().dialect.name))
         if category_id is not None:
             filters.append(Product.category_id == category_id)
         if min_price is not None:
@@ -116,7 +110,7 @@ class ProductRepository:
                 selectinload(Product.category),
                 selectinload(Product.images),
             )
-            .order_by(Product.created_at.desc(), Product.name.asc())
+            .order_by(Product.created_at.desc(), Product.name.asc(), Product.id.asc())
             .offset(offset)
             .limit(size)
         )

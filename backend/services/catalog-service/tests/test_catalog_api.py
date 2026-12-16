@@ -19,6 +19,8 @@ Nhiệm vụ: Kiểm thử tự động toàn diện cho Catalog Service theo k�
 """
 
 import asyncio
+from contextlib import aclosing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,6 +39,7 @@ from app.core.config import settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.models.catalog import Category, Product
 
 MANAGER_ID = str(uuid4())
 STAFF_ID = str(uuid4())
@@ -108,6 +111,45 @@ async def test_missing_internal_key_rejected(client: AsyncClient) -> None:
     resp = await client.get("/api/v1/catalog/products")
     assert resp.status_code == 403
     assert resp.json()["code"] == "FORBIDDEN_DIRECT_ACCESS"
+
+
+@pytest.mark.asyncio
+async def test_accent_insensitive_search_keeps_price_category_and_pagination(client: AsyncClient) -> None:
+    async with aclosing(app.dependency_overrides[get_db]()) as sessions:
+        db = await anext(sessions)
+        category = Category(name="Dâu", slug="dau")
+        other = Category(name="Khác", slug="khac")
+        db.add_all([category, other])
+        await db.flush()
+        category_id = str(category.id)
+        old = datetime.now(timezone.utc) - timedelta(days=30)
+        db.add_all([
+            Product(name=name, slug=sku.lower(), sku=sku, category_id=parent.id, price=price,
+                    origin="Đà Lạt", status=status, created_at=old + timedelta(days=day))
+            for name, sku, parent, price, status, day in [
+                ("Dâu tây A", "DAU-A", category, 45_000, "ACTIVE", 1),
+                ("DÂU TÂY B", "DAU-B", category, 55_000, "ACTIVE", 2),
+                ("Dâu tây C", "DAU-C", category, 95_000, "ACTIVE", 3),
+                ("Dâu tây D", "DAU-D", other, 50_000, "ACTIVE", 4),
+                ("Dâu tây E", "DAU-E", category, 50_000, "INACTIVE", 5),
+            ]
+        ])
+        db.add_all([
+            Product(name=f"Cam {index}", sku=f"CAM-{index}", slug=f"cam-{index}", category_id=category.id, price=50_000)
+            for index in range(101)
+        ])
+        await db.commit()
+
+    url = "/api/v1/catalog/products"
+    filters = {"q": "dau tay", "category_id": category_id, "min_price": 40_000,
+               "max_price": 60_000, "status": "ACTIVE", "size": 1}
+    for page, expected in [(1, "DAU-B"), (2, "DAU-A")]:
+        response = await client.get(url, headers=PUBLIC_HEADERS, params={**filters, "page": page})
+        assert response.status_code == 200
+        assert response.json()["total"] == 2
+        assert [item["sku"] for item in response.json()["items"]] == [expected]
+    origin = await client.get(url, headers=PUBLIC_HEADERS, params={**filters, "q": "ĐA LAT"})
+    assert origin.json()["total"] == 2
 
 
 @pytest.mark.asyncio

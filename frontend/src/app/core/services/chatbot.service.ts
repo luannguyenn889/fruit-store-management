@@ -24,6 +24,7 @@ export interface RecommendedProduct {
 export interface ChatRequestPayload {
   message: string;
   session_id?: string | null;
+  client_request_id?: string;
   guest_token?: string | null;
   current_route?: string | null;
   product_id?: string | null;
@@ -75,6 +76,7 @@ export interface MessageFeedbackResponse {
 }
 
 export type ChatStreamEvent =
+  | { type: 'session'; session_id: string; guest_token: string | null }
   | { type: 'status'; message: string }
   | { type: 'delta'; text: string }
   | {
@@ -86,6 +88,7 @@ export type ChatStreamEvent =
       recommended_products: RecommendedProduct[];
       suggestions: string[];
       error_code?: string | null;
+      status?: 'completed' | 'failed' | 'stopped';
     };
 
 @Injectable({
@@ -184,7 +187,9 @@ export class ChatbotService {
           return;
         }
         const parsed = JSON.parse(dataStr);
-        if (eventName === 'status') {
+        if (eventName === 'session') {
+          observer.next({ type: 'session', session_id: parsed.session_id, guest_token: parsed.guest_token ?? null });
+        } else if (eventName === 'status') {
           observer.next({ type: 'status', message: parsed.message || '' });
         } else if (eventName === 'delta') {
           observer.next({ type: 'delta', text: parsed.text || '' });
@@ -197,7 +202,8 @@ export class ChatbotService {
             tools_used: parsed.tools_used || [],
             recommended_products: parsed.recommended_products || [],
             suggestions: parsed.suggestions || [],
-            error_code: parsed.error_code || null
+            error_code: parsed.error_code || null,
+            status: parsed.status
           });
         } else if (eventName === 'error') {
           throw new Error(parsed.message || 'Lỗi streaming Chatbot');

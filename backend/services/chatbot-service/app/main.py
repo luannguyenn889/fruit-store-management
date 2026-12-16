@@ -18,7 +18,7 @@ from app.api.v1.chatbot import router as chatbot_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.db.session import get_db
-from app.services.tool_executor import close_shared_http_client
+from app.services.tool_http import close_shared_http_client
 
 logger = logging.getLogger("chatbot-service")
 

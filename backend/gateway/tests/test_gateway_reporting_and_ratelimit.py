@@ -33,7 +33,7 @@ def _clear_rate_buckets() -> None:
     gw_main._FORGOT_PASSWORD_BUCKETS.clear()
     gw_main._REGISTER_BUCKETS.clear()
     gw_main._RESET_PASSWORD_BUCKETS.clear()
-    gw_main._CHATBOT_BUCKETS.clear()
+    gw_main.admission.buckets.clear()
 
 
 @pytest.mark.asyncio

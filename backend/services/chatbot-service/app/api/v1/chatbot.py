@@ -3,11 +3,14 @@ Module: app.api.v1.chatbot (Chatbot Service)
 Nhiệm vụ: Cung cấp các REST & SSE endpoint cho Trợ lý AI FruitStore (`/api/v1/chatbot/*`).
 """
 
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import List, Optional
 from uuid import UUID
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Receive, Scope, Send
 
 from app.core.deps import (
     ChatActor,
@@ -25,13 +28,35 @@ from app.schemas.chat import (
     MessageFeedbackRequest,
     MessageFeedbackResponse,
 )
-from app.services import chatbot_service
+from app.services import chat_sessions, chat_stream, chatbot_service
+from app.services.chat_budget import acquire_worker_slot, release_worker_slot
 
 router = APIRouter(
     prefix="/chatbot",
     tags=["Chatbot AI"],
     dependencies=[Depends(verify_internal_key)],
 )
+
+
+class ChatStreamResponse(StreamingResponse):
+    def __init__(self, events: AsyncGenerator[str, None], on_close: Callable[[], Awaitable[None]]) -> None:
+        self.events = events
+        self.on_close = on_close
+        super().__init__(
+            events,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                try:
+                    await self.events.aclose()
+                finally:
+                    await self.on_close()
 
 
 @router.post(
@@ -46,18 +71,22 @@ async def send_chat_message(
     db: AsyncSession = Depends(get_db),
 ) -> ChatResponse:
     """Tiếp nhận câu hỏi/ảnh/ngữ cảnh, gọi Gemini + Tool và trả JSON đầy đủ."""
-    return await chatbot_service.handle_chat(
-        db=db,
-        actor=actor,
-        message=payload.message,
-        session_id=payload.session_id,
-        request_id=x_request_id or "chatbot-req",
-        guest_token=payload.guest_token,
-        current_route=payload.current_route,
-        product_id=payload.product_id,
-        image_base64=payload.image_base64,
-        image_mime_type=payload.image_mime_type,
-    )
+    acquire_worker_slot()
+    try:
+        return await chatbot_service.handle_chat(
+            db=db,
+            actor=actor,
+            message=payload.message,
+            session_id=payload.session_id,
+            request_id=x_request_id or "chatbot-req",
+            guest_token=payload.guest_token,
+            current_route=payload.current_route,
+            product_id=payload.product_id,
+            image_base64=payload.image_base64,
+            image_mime_type=payload.image_mime_type,
+        )
+    finally:
+        release_worker_slot()
 
 
 @router.post(
@@ -72,32 +101,37 @@ async def stream_chat_message(
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """Kiểm tra đầu vào trước khi mở stream SSE, sau đó stream phản hồi theo thời gian thực."""
-    ctx = await chatbot_service.prepare_chat_stream(
-        db=db,
-        actor=actor,
-        message=payload.message,
-        session_id=payload.session_id,
-        guest_token=payload.guest_token,
-        current_route=payload.current_route,
-        product_id=payload.product_id,
-        image_base64=payload.image_base64,
-        image_mime_type=payload.image_mime_type,
-    )
-    generator = chatbot_service.stream_chat(
+    acquire_worker_slot()
+    try:
+        ctx = await chat_stream.prepare_chat_stream(
+            db=db,
+            actor=actor,
+            message=payload.message,
+            session_id=payload.session_id,
+            guest_token=payload.guest_token,
+            current_route=payload.current_route,
+            product_id=payload.product_id,
+            image_base64=payload.image_base64,
+            image_mime_type=payload.image_mime_type,
+            client_request_id=payload.client_request_id,
+        )
+    except BaseException:
+        release_worker_slot()
+        raise
+    generator = chat_stream.stream_chat(
         db=db,
         actor=actor,
         ctx=ctx,
         request_id=x_request_id or "chatbot-req",
         is_disconnected=request.is_disconnected,
     )
-    return StreamingResponse(
-        generator,
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    async def close_turn() -> None:
+        try:
+            await chat_stream.stop_unfinished_chat_stream(db, ctx)
+        finally:
+            release_worker_slot()
+
+    return ChatStreamResponse(generator, close_turn)
 
 
 @router.patch(
@@ -111,7 +145,7 @@ async def submit_message_feedback(
     actor: ChatActor = Depends(get_optional_actor),
     db: AsyncSession = Depends(get_db),
 ) -> MessageFeedbackResponse:
-    return await chatbot_service.submit_message_feedback(
+    return await chat_sessions.submit_message_feedback(
         db=db,
         actor=actor,
         message_id=message_id,
@@ -129,7 +163,7 @@ async def get_my_sessions(
     actor: ChatActor = Depends(get_authenticated_actor),
     db: AsyncSession = Depends(get_db),
 ) -> List[ChatSessionResponse]:
-    rows = await chatbot_service.list_sessions(db=db, actor=actor)
+    rows = await chat_sessions.list_sessions(db=db, actor=actor)
     return [ChatSessionResponse.model_validate(r) for r in rows]
 
 
@@ -143,7 +177,7 @@ async def get_session_messages(
     actor: ChatActor = Depends(get_authenticated_actor),
     db: AsyncSession = Depends(get_db),
 ) -> List[ChatMessageResponse]:
-    return await chatbot_service.get_session_messages(
+    return await chat_sessions.get_session_messages(
         db=db, actor=actor, session_id=session_id
     )
 
@@ -158,7 +192,7 @@ async def delete_my_session(
     actor: ChatActor = Depends(get_authenticated_actor),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    await chatbot_service.delete_session(db=db, actor=actor, session_id=session_id)
+    await chat_sessions.delete_session(db=db, actor=actor, session_id=session_id)
 
 
 @router.get(
@@ -170,4 +204,4 @@ async def get_my_usage(
     actor: ChatActor = Depends(get_authenticated_actor),
     db: AsyncSession = Depends(get_db),
 ) -> ChatUsageStatsResponse:
-    return await chatbot_service.get_usage_stats(db=db, actor=actor)
+    return await chat_sessions.get_usage_stats(db=db, actor=actor)

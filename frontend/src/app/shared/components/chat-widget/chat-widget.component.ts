@@ -52,6 +52,7 @@ interface UiChatMessage {
   errorCode?: string | null;
   recoveryHint?: string | null;
   retryPrompt?: string;
+  retryRequestId?: string;
   retryImageBase64?: string | null;
   retryImageMime?: string | null;
 }
@@ -90,6 +91,12 @@ let nextClientMsgSeq = 0;
 function createLocalMsgId(): string {
   nextClientMsgSeq += 1;
   return `msg-${Date.now()}-${nextClientMsgSeq}`;
+}
+
+function randomHex(length: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(length)), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
 }
 
 @Component({
@@ -314,6 +321,7 @@ export class ChatWidgetComponent implements OnDestroy {
       errorCode?: string | null;
       recoveryHint?: string | null;
       retryPrompt?: string;
+      retryRequestId?: string;
       retryImageBase64?: string | null;
       retryImageMime?: string | null;
     }
@@ -333,6 +341,7 @@ export class ChatWidgetComponent implements OnDestroy {
       errorCode: options?.errorCode ?? null,
       recoveryHint: options?.recoveryHint ?? null,
       retryPrompt: options?.retryPrompt,
+      retryRequestId: options?.retryRequestId,
       retryImageBase64: options?.retryImageBase64,
       retryImageMime: options?.retryImageMime
     };
@@ -719,7 +728,8 @@ export class ChatWidgetComponent implements OnDestroy {
       msg.retryPrompt,
       msg.retryImageBase64 ?? null,
       msg.retryImageMime ?? null,
-      false
+      false,
+      msg.retryRequestId
     );
   }
 
@@ -759,7 +769,8 @@ export class ChatWidgetComponent implements OnDestroy {
     question: string,
     imgB64: string | null,
     imgMime: string | null,
-    appendUserBubble: boolean
+    appendUserBubble: boolean,
+    requestId = randomHex(16)
   ): void {
     if (appendUserBubble) {
       this.messages.update(list => [
@@ -780,11 +791,31 @@ export class ChatWidgetComponent implements OnDestroy {
 
     let assistantId: string | null = null;
     let accumulated = '';
+    const retry = {
+      retryPrompt: question,
+      retryRequestId: requestId,
+      retryImageBase64: imgB64,
+      retryImageMime: imgMime
+    };
+    const markIncomplete = (errorCode: string, message: string): void => {
+      const incomplete = { isError: true, errorCode, ...retry };
+      if (assistantId) {
+        this.messages.update(list => list.map(item =>
+          item.id === assistantId ? { ...item, ...incomplete, recoveryHint: message } : item
+        ));
+      } else {
+        this.messages.update(list => [...list, this.createMessage('assistant', message, incomplete)]);
+      }
+    };
+    if (!this.sessionId() && !this.guestToken()) {
+      this.guestToken.set(randomHex(32));
+    }
 
     this.activeStreamSub = this.chatbotService
       .sendMessageStream({
         message: question,
         session_id: this.sessionId(),
+        client_request_id: requestId,
         guest_token: this.guestToken(),
         current_route: this.currentRoute(),
         product_id: this.activeProductId(),
@@ -794,47 +825,13 @@ export class ChatWidgetComponent implements OnDestroy {
       .pipe(
         finalize(() => {
           this.flushPendingStreamText();
-          if (!this.streamDoneReceived && !this.streamStoppedByUser) {
-            this.hasStreamError.set(true);
-            if (!accumulated) {
-              const hasErrAlready = this.messages().some(
-                (m, idx, arr) => idx === arr.length - 1 && m.isError
-              );
-              if (!hasErrAlready) {
-                this.messages.update(list => [
-                  ...list,
-                  this.createMessage(
-                    'assistant',
-                    'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.',
-                    {
-                      isError: true,
-                      errorCode: 'STREAM_INTERRUPTED',
-                      recoveryHint: 'Mất kết nối trước khi nhận được phản hồi.',
-                      retryPrompt: question,
-                      retryImageBase64: imgB64,
-                      retryImageMime: imgMime
-                    }
-                  )
-                ]);
-              }
-            } else if (assistantId) {
-              const targetId = assistantId;
-              this.messages.update(list =>
-                list.map(m =>
-                  m.id === targetId
-                    ? {
-                        ...m,
-                        isError: true,
-                        errorCode: 'STREAM_TRUNCATED',
-                        recoveryHint: 'Phản hồi bị ngắt giữa chừng trước khi hoàn tất.',
-                        retryPrompt: question,
-                        retryImageBase64: imgB64,
-                        retryImageMime: imgMime
-                      }
-                    : m
-                )
-              );
-            }
+          if (!this.streamDoneReceived) {
+            const stopped = this.streamStoppedByUser;
+            this.hasStreamError.set(!stopped);
+            markIncomplete(
+              stopped ? 'STREAM_STOPPED' : 'STREAM_INTERRUPTED',
+              stopped ? 'Đã dừng phản hồi.' : 'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.'
+            );
           }
           this.isSending.set(false);
           this.activeStreamingAssistantId.set(null);
@@ -843,6 +840,12 @@ export class ChatWidgetComponent implements OnDestroy {
       )
       .subscribe({
         next: evt => {
+          if (evt.type === 'session') {
+            this.sessionId.set(evt.session_id);
+            this.guestToken.set(evt.guest_token);
+            this.persistGuestSession();
+            return;
+          }
           if (evt.type === 'status') {
             this.streamingStatus.set(evt.message || 'Đang tra cứu dữ liệu...');
             return;
@@ -867,7 +870,9 @@ export class ChatWidgetComponent implements OnDestroy {
             if (evt.guest_token) {
               this.guestToken.set(evt.guest_token);
             }
-            const errCode = evt.error_code || null;
+            const errCode = evt.error_code || (
+              evt.status === 'stopped' ? 'STREAM_STOPPED' : evt.status === 'failed' ? 'STREAM_FAILED' : null
+            );
             if (errCode) {
               this.hasStreamError.set(true);
             }
@@ -877,7 +882,9 @@ export class ChatWidgetComponent implements OnDestroy {
                 : errCode
                   ? 'Không thể hoàn tất phản hồi từ AI. Bạn có thể thử lại.'
                   : null;
-            if (assistantId) {
+            if (errCode) {
+              markIncomplete(errCode, recoveryHint ?? 'Không thể hoàn tất phản hồi từ AI.');
+            } else if (assistantId) {
               const targetId = assistantId;
               this.messages.update(list =>
                 list.map(m =>
@@ -886,17 +893,7 @@ export class ChatWidgetComponent implements OnDestroy {
                         ...m,
                         messageId: evt.message_id ?? m.messageId,
                         toolsUsed: evt.tools_used,
-                        recommendedProducts: evt.recommended_products,
-                        ...(errCode
-                          ? {
-                              isError: true,
-                              errorCode: errCode,
-                              recoveryHint,
-                              retryPrompt: question,
-                              retryImageBase64: imgB64,
-                              retryImageMime: imgMime
-                            }
-                          : {})
+                        recommendedProducts: evt.recommended_products
                       }
                     : m
                 )
@@ -917,15 +914,7 @@ export class ChatWidgetComponent implements OnDestroy {
           const errMsg =
             err?.message ||
             'Không thể kết nối tới Trợ lý AI lúc này. Vui lòng thử lại sau.';
-          this.messages.update(list => [
-            ...list,
-            this.createMessage('assistant', errMsg, {
-              isError: true,
-              retryPrompt: question,
-              retryImageBase64: imgB64,
-              retryImageMime: imgMime
-            })
-          ]);
+          markIncomplete('STREAM_ERROR', errMsg);
           this.isSending.set(false);
           this.activeStreamingAssistantId.set(null);
           this.handleAutoScrollAfterUpdate();

@@ -3,12 +3,13 @@ Module: app.repositories.chat_repository (Chatbot Service)
 Nhiệm vụ: Truy vấn và lưu trữ `ChatSession` & `ChatMessage` trong `fruitstore_chatbot_db`.
 """
 
+from datetime import datetime
 from typing import List, Optional, Tuple
 from uuid import UUID
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.chat import ChatMessage, ChatSession, _utcnow
+from app.models.chat import ChatMessage, ChatSession, ChatStreamTurn, _utcnow
 
 
 class ChatRepository:
@@ -52,18 +53,35 @@ class ChatRepository:
         return list(result.scalars().all())
 
     async def list_messages(
-        self, session_id: UUID, limit: int = 30
+        self, session_id: UUID, limit: int = 30, before: Optional[datetime] = None
     ) -> List[ChatMessage]:
         """Lấy `limit` tin nhắn gần nhất theo thứ tự thời gian tăng dần."""
-        result = await self.session.execute(
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session_id)
-            .order_by(desc(ChatMessage.created_at))
-            .limit(limit)
-        )
+        query = select(ChatMessage).where(ChatMessage.session_id == session_id)
+        if before is not None:
+            query = query.where(ChatMessage.created_at < before)
+        result = await self.session.execute(query.order_by(desc(ChatMessage.created_at)).limit(limit))
         rows = list(result.scalars().all())
         rows.reverse()
         return rows
+
+    async def get_stream_turn(self, request_id: UUID) -> Optional[ChatStreamTurn]:
+        stmt = select(ChatStreamTurn).where(ChatStreamTurn.id == request_id).with_for_update()
+        return await self.session.scalar(stmt)
+
+    async def finish_stream_turn(
+        self, request_id: UUID, attempt_id: UUID, status: str
+    ) -> Optional[ChatStreamTurn]:
+        stmt = (
+            update(ChatStreamTurn)
+            .where(
+                ChatStreamTurn.id == request_id,
+                ChatStreamTurn.attempt_id == attempt_id,
+                ChatStreamTurn.status == "running",
+            )
+            .values(status=status)
+            .returning(ChatStreamTurn)
+        )
+        return await self.session.scalar(stmt)
 
     async def add_message(
         self,

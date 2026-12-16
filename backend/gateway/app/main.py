@@ -11,21 +11,36 @@ Nhiệm vụ: Cổng giao tiếp tập trung (Reverse Proxy & JWT Authentication
 """
 
 from collections import defaultdict, deque
+import asyncio
+from contextlib import asynccontextmanager
 import time
-from typing import Any, Deque, Dict, Optional, Tuple
+from typing import Any, Deque, Dict, Optional
 from uuid import uuid4
 
 import httpx
-import jwt
+from anyio import CancelScope
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
+from app.chat_admission import AdmissionDecision, WINDOW_SECONDS as CHAT_RATE_WINDOW, admission, chat_error, read_chat_body
+from app.chatbot_proxy import ChatbotProxyStreamResponse, forward_chat_stream
 from app.core.config import settings
+from app.request_policy import HOP_BY_HOP_HEADERS, build_upstream_headers, is_public_route, verify_jwt_from_request
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await admission.start()
+    try:
+        yield
+    finally:
+        await admission.close()
 
 app = FastAPI(
     title=settings.SERVICE_NAME,
     version="1.5.0",
+    lifespan=lifespan,
     description=(
         "Cổng API Gateway trung tâm của hệ thống FruitStore SOA. "
         "Xác thực JWT, chống giả mạo header và định tuyến tới Auth (:8001), Catalog (:8002), "
@@ -45,26 +60,14 @@ app.add_middleware(
     expose_headers=["X-Request-ID"],
 )
 
-# Danh sách các đường dẫn công khai trong Auth Service không yêu cầu Access Token JWT
-PUBLIC_AUTH_PATHS = {
-    "/api/v1/auth/login",
-    "/api/v1/auth/google",
-    "/api/v1/auth/register",
-    "/api/v1/auth/refresh",
-    "/api/v1/auth/forgot-password",
-    "/api/v1/auth/reset-password",
-}
-
 # Bộ đếm Rate Limit trượt 60 giây theo IP / User (NFR-S04)
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_MAX_ATTEMPTS = 5
 REGISTER_RATE_LIMIT_MAX = 10
-CHATBOT_RATE_LIMIT_MAX = 15
 _FAILED_LOGIN_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _FORGOT_PASSWORD_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _REGISTER_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _RESET_PASSWORD_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
-_CHATBOT_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -119,155 +122,6 @@ def _chatbot_rate_key(claims: Optional[Dict[str, Any]], client_ip: str) -> str:
     if claims and claims.get("sub"):
         return f"user:{claims['sub']}"
     return f"ip:{client_ip}"
-
-# Các hop-by-hop headers không được chuyển tiếp qua proxy
-HOP_BY_HOP_HEADERS = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailers",
-    "transfer-encoding",
-    "upgrade",
-    "host",
-    "content-length",
-}
-
-
-def is_public_route(method: str, path: str) -> bool:
-    """
-    Kiểm tra xem request hiện tại có thuộc nhóm công khai (không bắt buộc JWT) hay không:
-    - `POST /api/v1/auth/login`, `/google`, `/register`
-    - `GET /api/v1/catalog/**` (xem danh mục, sản phẩm, lịch sử giá công khai)
-    - `GET /health`
-    """
-    normalized_path = path.rstrip("/") or "/"
-    upper_method = method.upper()
-
-    if upper_method == "OPTIONS":
-        return True
-    if normalized_path == "/health" and upper_method == "GET":
-        return True
-    if upper_method == "POST" and normalized_path in PUBLIC_AUTH_PATHS:
-        return True
-    if upper_method == "GET" and (
-        normalized_path == "/api/v1/catalog"
-        or normalized_path.startswith("/api/v1/catalog/")
-    ):
-        return True
-    if upper_method == "GET" and normalized_path == "/api/v1/inventory/health":
-        return True
-    if upper_method == "GET" and normalized_path == "/api/v1/orders/health":
-        return True
-    if upper_method == "GET" and normalized_path == "/api/v1/payments/health":
-        return True
-    if upper_method == "POST" and normalized_path in {
-        "/api/v1/payments/callback",
-        "/api/v1/payments/callback/sepay",
-    }:
-        return True
-    if upper_method == "GET" and normalized_path == "/api/v1/reports/health":
-        return True
-    if upper_method == "GET" and normalized_path == "/api/v1/chatbot/health":
-        return True
-    if upper_method == "POST" and normalized_path in {
-        "/api/v1/chatbot/chat",
-        "/api/v1/chatbot/chat/stream",
-    }:
-        return True
-    if (
-        upper_method == "PATCH"
-        and normalized_path.startswith("/api/v1/chatbot/messages/")
-        and normalized_path.endswith("/feedback")
-    ):
-        return True
-    return False
-
-
-def verify_jwt_from_request(
-    request: Request, require_token: bool
-) -> Tuple[Optional[Dict[str, Any]], Optional[JSONResponse]]:
-    """
-    Trích xuất và xác thực Bearer JWT từ header `Authorization`.
-    Trả về `(claims, None)` nếu hợp lệ, hoặc `(None, error_response)` nếu bắt buộc mà thiếu/sai.
-    """
-    auth_header = request.headers.get("authorization", "")
-    if not auth_header or not auth_header.lower().startswith("bearer "):
-        if require_token:
-            return None, JSONResponse(
-                status_code=401,
-                content={
-                    "code": "UNAUTHORIZED",
-                    "message": "Yêu cầu xác thực. Vui lòng đăng nhập và gửi kèm Bearer Token.",
-                    "details": {},
-                },
-            )
-        return None, None
-
-    token = auth_header.split(" ", 1)[1].strip()
-    try:
-        claims = jwt.decode(
-            token,
-            settings.SECRET_KEY,
-            algorithms=[settings.ALGORITHM],
-        )
-        if not claims.get("sub") or not claims.get("role"):
-            raise jwt.InvalidTokenError("Token thiếu thông tin định danh sub hoặc role.")
-        return claims, None
-    except jwt.ExpiredSignatureError:
-        if require_token:
-            return None, JSONResponse(
-                status_code=401,
-                content={
-                    "code": "TOKEN_EXPIRED",
-                    "message": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
-                    "details": {},
-                },
-            )
-        return None, None
-    except jwt.PyJWTError:
-        if require_token:
-            return None, JSONResponse(
-                status_code=401,
-                content={
-                    "code": "INVALID_TOKEN",
-                    "message": "Token xác thực không hợp lệ.",
-                    "details": {},
-                },
-            )
-        return None, None
-
-
-def build_upstream_headers(
-    request: Request,
-    request_id: str,
-    claims: Optional[Dict[str, Any]],
-) -> Dict[str, str]:
-    """
-    Xây dựng bộ headers sạch để chuyển tiếp xuống downstream service:
-    - Xóa toàn bộ `X-User-*` và `X-Internal-Key` do client gửi (chống giả mạo quyền).
-    - Gắn `X-Request-ID` và `X-Internal-Key` chuẩn của Gateway.
-    - Gắn `X-User-Id` và `X-User-Role` từ JWT đã xác thực.
-    """
-    clean_headers: Dict[str, str] = {}
-    for key, value in request.headers.items():
-        lower_key = key.lower()
-        if lower_key in HOP_BY_HOP_HEADERS:
-            continue
-        if lower_key.startswith("x-user-") or lower_key == "x-internal-key":
-            continue
-        clean_headers[key] = value
-
-    clean_headers["X-Request-ID"] = request_id
-    clean_headers["X-Internal-Key"] = settings.INTERNAL_API_KEY
-
-    if claims:
-        clean_headers["X-User-Id"] = str(claims["sub"])
-        clean_headers["X-User-Role"] = str(claims["role"])
-
-    return clean_headers
-
 
 async def forward_request(
     request: Request,
@@ -339,24 +193,26 @@ async def forward_request(
         auth_error.headers["X-Request-ID"] = request_id
         return auth_error
 
-    if upper_method == "POST" and normalized_path in {
-        "/api/v1/chatbot/chat",
-        "/api/v1/chatbot/chat/stream",
-    }:
-        chat_key = _chatbot_rate_key(claims, client_ip)
-        if _is_rate_limited(_CHATBOT_BUCKETS, chat_key, CHATBOT_RATE_LIMIT_MAX):
-            return _rate_limit_response(
-                "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
-                request_id,
-            )
-        _record_rate_event(_CHATBOT_BUCKETS, chat_key)
-
     upstream_headers = build_upstream_headers(request, request_id, claims)
+    response = await _send_upstream_request(
+        request, upstream_base_url, service_label, timeout, request_id, upstream_headers, await request.body()
+    )
+    if (
+        upper_method == "POST"
+        and normalized_path == "/api/v1/auth/login"
+        and response.status_code in (401, 403)
+    ):
+        _record_rate_event(_FAILED_LOGIN_BUCKETS, client_ip)
+    return response
+
+
+async def _send_upstream_request(
+    request: Request, upstream_base_url: str, service_label: str, timeout: float,
+    request_id: str, upstream_headers: Dict[str, str], body: bytes,
+) -> Response:
     target_url = f"{upstream_base_url.rstrip('/')}{request.url.path}"
     if request.url.query:
         target_url = f"{target_url}?{request.url.query}"
-
-    body = await request.body()
 
     try:
         client: Optional[httpx.AsyncClient] = getattr(
@@ -396,13 +252,6 @@ async def forward_request(
         if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() != "x-request-id"
     }
     response_headers["X-Request-ID"] = request_id
-
-    if (
-        upper_method == "POST"
-        and normalized_path == "/api/v1/auth/login"
-        and upstream_resp.status_code in (401, 403)
-    ):
-        _record_rate_event(_FAILED_LOGIN_BUCKETS, client_ip)
 
     return Response(
         content=upstream_resp.content,
@@ -565,103 +414,6 @@ async def proxy_reports(request: Request, path: str = "") -> Response:  # noqa: 
     )
 
 
-async def forward_sse_stream(
-    request: Request,
-    upstream_base_url: str,
-    service_label: str,
-    timeout: float = 45.0,
-) -> Response:
-    """Chuyển tiếp SSE stream từ Chatbot Service về Client không buffer toàn bộ body, giữ nguyên mã lỗi 4xx/5xx."""
-    request_id = request.headers.get("X-Request-ID") or str(uuid4())
-    normalized_path = request.url.path.rstrip("/") or "/"
-    client_ip = _extract_client_ip(request)
-
-    claims, auth_error = verify_jwt_from_request(request, require_token=False)
-    if auth_error is not None:
-        auth_error.headers["X-Request-ID"] = request_id
-        return auth_error
-
-    chat_key = _chatbot_rate_key(claims, client_ip)
-    if _is_rate_limited(_CHATBOT_BUCKETS, chat_key, CHATBOT_RATE_LIMIT_MAX):
-        return _rate_limit_response(
-            "Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
-            request_id,
-        )
-    _record_rate_event(_CHATBOT_BUCKETS, chat_key)
-
-    upstream_headers = build_upstream_headers(request, request_id, claims)
-    target_url = f"{upstream_base_url.rstrip('/')}{normalized_path}"
-    if request.url.query:
-        target_url = f"{target_url}?{request.url.query}"
-    body = await request.body()
-
-    stream_client = httpx.AsyncClient(timeout=timeout)
-    upstream_ctx = stream_client.stream(
-        method=request.method,
-        url=target_url,
-        headers=upstream_headers,
-        content=body,
-    )
-    try:
-        upstream_resp = await upstream_ctx.__aenter__()
-    except httpx.RequestError as exc:
-        await stream_client.aclose()
-        err_resp = JSONResponse(
-            status_code=502,
-            content={
-                "code": "UPSTREAM_UNAVAILABLE",
-                "message": f"Dịch vụ '{service_label}' hiện không phản hồi. Vui lòng thử lại sau.",
-                "details": {"service": service_label, "reason": str(exc)},
-            },
-        )
-        err_resp.headers["X-Request-ID"] = request_id
-        return err_resp
-    except Exception:
-        await stream_client.aclose()
-        raise
-
-    if upstream_resp.status_code != 200:
-        try:
-            raw_body = await upstream_resp.aread()
-            response_headers = {
-                k: v
-                for k, v in upstream_resp.headers.items()
-                if k.lower() not in HOP_BY_HOP_HEADERS and k.lower() != "x-request-id"
-            }
-            response_headers["X-Request-ID"] = request_id
-            return Response(
-                content=raw_body,
-                status_code=upstream_resp.status_code,
-                headers=response_headers,
-                media_type=upstream_resp.headers.get("content-type"),
-            )
-        finally:
-            await upstream_ctx.__aexit__(None, None, None)
-            await stream_client.aclose()
-
-    async def event_stream():
-        try:
-            async for chunk in upstream_resp.aiter_bytes():
-                if chunk:
-                    yield chunk
-        except httpx.RequestError as exc:
-            yield (
-                f'event: error\ndata: {{"message": "Dịch vụ {service_label} gián đoạn: {exc}"}}\n\n'
-            ).encode("utf-8")
-        finally:
-            await upstream_ctx.__aexit__(None, None, None)
-            await stream_client.aclose()
-
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Request-ID": request_id,
-        },
-    )
-
-
 @app.api_route(
     "/api/v1/chatbot/{path:path}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -670,17 +422,49 @@ async def forward_sse_stream(
 )
 async def proxy_chatbot(path: str, request: Request) -> Response:  # noqa: ARG001
     """Định tuyến mọi request `/api/v1/chatbot/*` sang `chatbot-service`."""
-    if request.method.upper() == "POST" and path.rstrip("/") == "chat/stream":
-        return await forward_sse_stream(
-            request=request,
-            upstream_base_url=settings.CHATBOT_SERVICE_URL,
-            service_label="chatbot-service",
-            timeout=45.0,
-        )
-    return await forward_request(
-        request=request,
-        upstream_base_url=settings.CHATBOT_SERVICE_URL,
-        service_label="chatbot-service",
-        timeout=30.0,
-    )
+    chat_path = path.rstrip("/")
+    if request.method != "POST" or chat_path not in {"chat", "chat/stream"}:
+        return await forward_request(request, settings.CHATBOT_SERVICE_URL, "chatbot-service", timeout=30.0)
 
+    request_id = request.headers.get("X-Request-ID") or str(uuid4())
+    claims, auth_error = verify_jwt_from_request(request, require_token=False)
+    if auth_error is not None:
+        auth_error.headers["X-Request-ID"] = request_id
+        return auth_error
+
+    deadline = asyncio.get_running_loop().time() + settings.CHATBOT_PROXY_TIMEOUT_SECONDS
+    try:
+        async with asyncio.timeout_at(deadline):
+            lease, decision = await admission.acquire(_chatbot_rate_key(claims, _extract_client_ip(request)))
+    except TimeoutError:
+        return chat_error(504, "CHAT_TIMEOUT", "Lượt chat đã hết thời gian xử lý.", request_id)
+    if decision == AdmissionDecision.RATE_LIMITED:
+        return chat_error(429, "RATE_LIMIT_EXCEEDED", "Bạn đang gửi tin nhắn quá nhanh.", request_id, CHAT_RATE_WINDOW)
+    if decision == AdmissionDecision.BUSY:
+        return chat_error(429, "CHATBOT_BUSY", "Trợ lý đang xử lý nhiều lượt chat. Vui lòng thử lại sau.", request_id, 2)
+    if lease is None:
+        return chat_error(503, "CHAT_ADMISSION_UNAVAILABLE", "Chưa thể tiếp nhận lượt chat. Vui lòng thử lại sau.", request_id, 2)
+
+    response = None
+    try:
+        async with asyncio.timeout_at(deadline):
+            body = await read_chat_body(request, request_id)
+            if isinstance(body, Response):
+                return body
+            headers = build_upstream_headers(request, request_id, claims)
+            if chat_path == "chat/stream":
+                response = await forward_chat_stream(
+                    request, settings.CHATBOT_SERVICE_URL, request_id, headers, body,
+                    HOP_BY_HOP_HEADERS, deadline, lease,
+                )
+                return response
+            return await _send_upstream_request(
+                request, settings.CHATBOT_SERVICE_URL, "chatbot-service",
+                settings.CHATBOT_PROXY_TIMEOUT_SECONDS, request_id, headers, body,
+            )
+    except TimeoutError:
+        return chat_error(504, "CHAT_TIMEOUT", "Lượt chat đã hết thời gian xử lý.", request_id)
+    finally:
+        if not isinstance(response, ChatbotProxyStreamResponse):
+            with CancelScope(shield=True):
+                await admission.release(lease)
