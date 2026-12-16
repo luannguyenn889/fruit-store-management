@@ -297,7 +297,7 @@ async def google_login(
             payload.credential,
             google_requests.Request(),
             settings.GOOGLE_CLIENT_ID,
-            clock_skew_in_seconds=10,
+            clock_skew_in_seconds=60,
         )
     except ValueError as exc:
         raise AppError(
