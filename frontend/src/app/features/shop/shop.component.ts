@@ -6,7 +6,7 @@
  *           - Hỗ trợ giỏ hàng theo đơn vị, tạo đơn ONLINE, khởi tạo thanh toán và đếm ngược TTL 15 phút.
  */
 
-import { Component, DestroyRef, ElementRef, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
@@ -23,6 +23,7 @@ import { Order, OrderService } from '../../core/services/order.service';
 import { Payment, PaymentMethod, PaymentService } from '../../core/services/payment.service';
 import { InventoryService } from '../../core/services/inventory.service';
 import { ToastService } from '../../core/services/toast.service';
+import { ShopCartBadgeService } from '../../core/services/shop-cart-badge.service';
 import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/storefront-layout.component';
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
@@ -85,6 +86,8 @@ export class ShopComponent implements OnInit {
   paymentError = signal('');
   isCartDrawerOpen = signal(false);
   isSimulatingPayment = signal(false);
+  isStickyBarDismissed = signal(false);
+  shopView = signal<'catalog' | 'checkout'>('catalog');
 
   private catalogService = inject(CatalogService);
   private inventoryService = inject(InventoryService);
@@ -95,23 +98,39 @@ export class ShopComponent implements OnInit {
   private orderService = inject(OrderService);
   private paymentService = inject(PaymentService);
   private toastService = inject(ToastService);
+  private cartBadgeService = inject(ShopCartBadgeService);
   private hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private countdownHandle: ReturnType<typeof setInterval> | null = null;
   private paymentIdempotencyKey = '';
   private productModalTrigger: HTMLElement | null = null;
   private cartDrawerTrigger: HTMLElement | null = null;
-  private readonly cartStorageKey = 'fruitstore_shop_cart_v1';
+  private readonly cartStorageKeyPrefix = 'fruitstore_shop_cart_v1';
   private readonly orderStorageKey = 'fruitstore_shop_active_order_v1';
+  private activeCartOwnerId: string | null | undefined = undefined;
+
+  constructor() {
+    effect(() => {
+      const userId = this.authService.currentUser()?.id ?? null;
+      if (this.activeCartOwnerId !== userId) {
+        this.handleCartOwnerChange(this.activeCartOwnerId, userId);
+        this.activeCartOwnerId = userId;
+      }
+      this.cartBadgeService.setItemCount(this.cart().length);
+      this.cartBadgeService.setActiveOrderCode(this.activeOrder()?.order_code ?? null);
+    });
+  }
 
   ngOnInit(): void {
     this.destroyRef.onDestroy(() => {
       this.chatContext.clearActiveProduct();
       this.clearCountdown();
     });
-    this.restoreCart();
     this.restoreActiveOrder();
     this.loadPublicStock();
     this.loadCategories();
+    this.cartBadgeService.openCheckout$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.goToCheckout());
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(params => {
@@ -119,6 +138,9 @@ export class ShopComponent implements OnInit {
         if (q) {
           this.searchQuery = q;
           this.selectedCategoryId.set('');
+        }
+        if (params['view'] === 'checkout') {
+          this.shopView.set('checkout');
         }
 
         this.loadProducts(1);
@@ -150,7 +172,18 @@ export class ShopComponent implements OnInit {
       return [...items, { product, quantity: 1 }];
     });
     this.persistCart();
+    this.isStickyBarDismissed.set(false);
     this.toastService.success(`${product.name} đã được thêm vào giỏ hàng.`);
+  }
+
+  dismissStickyBar(): void {
+    this.isStickyBarDismissed.set(true);
+  }
+
+  clearCart(): void {
+    this.cart.set([]);
+    this.persistCart();
+    this.toastService.info('Đã xóa toàn bộ sản phẩm trong giỏ hàng.');
   }
 
   updateCartQuantity(productId: string, event: Event): void {
@@ -222,6 +255,7 @@ export class ShopComponent implements OnInit {
     this.checkoutError.set('');
     this.countdownExpired.set(false);
     this.clearCountdown();
+    this.shopView.set('catalog');
   }
 
   lineTotal(price: string, quantity: number): number {
@@ -301,10 +335,14 @@ export class ShopComponent implements OnInit {
 
   goToCheckout(): void {
     this.isCartDrawerOpen.set(false);
-    this.hostElement.nativeElement.querySelector('#shop-cart')
-      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    this.hostElement.nativeElement.querySelector<HTMLElement>('#shop-cart .checkout-button')
-      ?.focus({ preventScroll: true });
+    this.shopView.set('checkout');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    this.focusAfterRender('#shop-cart .checkout-button');
+  }
+
+  backToCatalog(): void {
+    this.shopView.set('catalog');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   checkout(): void {
@@ -670,13 +708,51 @@ export class ShopComponent implements OnInit {
     }
   }
 
-  private restoreCart(): void {
+  private getCartStorageKey(userId: string | null): string {
+    return `${this.cartStorageKeyPrefix}_${userId ?? 'guest'}`;
+  }
+
+  private handleCartOwnerChange(
+    previousUserId: string | null | undefined,
+    nextUserId: string | null
+  ): void {
+    sessionStorage.removeItem(this.cartStorageKeyPrefix);
+    const guestKey = this.getCartStorageKey(null);
+
+    if (previousUserId === null && nextUserId !== null) {
+      const userCart = this.readCartFromStorage(this.getCartStorageKey(nextUserId));
+      const guestCart = this.readCartFromStorage(guestKey);
+      if (userCart.length === 0 && guestCart.length > 0 && this.authService.hasRole('CUSTOMER')) {
+        this.cart.set(guestCart);
+        sessionStorage.removeItem(guestKey);
+        this.persistCartForUser(nextUserId);
+      } else {
+        this.cart.set(userCart);
+      }
+      this.restoreActiveOrder();
+      return;
+    }
+
+    if (previousUserId !== undefined && previousUserId !== nextUserId) {
+      this.activeOrder.set(null);
+      this.activePayment.set(null);
+      this.clearCountdown();
+      this.isCartDrawerOpen.set(false);
+    }
+
+    this.cart.set(this.readCartFromStorage(this.getCartStorageKey(nextUserId)));
+    if (nextUserId) {
+      this.restoreActiveOrder();
+    }
+  }
+
+  private readCartFromStorage(storageKey: string): Array<{ product: Product; quantity: number }> {
     try {
-      const saved = sessionStorage.getItem(this.cartStorageKey);
-      if (!saved) return;
+      const saved = sessionStorage.getItem(storageKey);
+      if (!saved) return [];
       const parsed: unknown = JSON.parse(saved);
       if (!Array.isArray(parsed)) throw new Error('Dữ liệu giỏ hàng không hợp lệ.');
-      const restored = parsed.filter((line): line is { product: Product; quantity: number } =>
+      return parsed.filter((line): line is { product: Product; quantity: number } =>
         !!line &&
         typeof line === 'object' &&
         'product' in line &&
@@ -686,16 +762,21 @@ export class ShopComponent implements OnInit {
         Number.isFinite(line.quantity) &&
         line.quantity > 0
       );
-      this.cart.set(restored);
     } catch {
-      sessionStorage.removeItem(this.cartStorageKey);
+      sessionStorage.removeItem(storageKey);
       this.toastService.warning('Không thể khôi phục giỏ hàng đã lưu. Bạn có thể chọn lại sản phẩm.');
+      return [];
     }
   }
 
   private persistCart(): void {
+    const userId = this.authService.currentUser()?.id ?? null;
+    this.persistCartForUser(userId);
+  }
+
+  private persistCartForUser(userId: string | null): void {
     try {
-      sessionStorage.setItem(this.cartStorageKey, JSON.stringify(this.cart()));
+      sessionStorage.setItem(this.getCartStorageKey(userId), JSON.stringify(this.cart()));
     } catch {
       this.toastService.warning('Không thể lưu giỏ hàng trong phiên trình duyệt này.');
     }
@@ -729,6 +810,7 @@ export class ShopComponent implements OnInit {
       this.paymentIdempotencyKey = `pay-${order.id}`;
       this.startCountdown(order);
       this.refreshOrderStatus();
+      this.shopView.set('checkout');
     } catch {
       this.clearPersistedOrder();
       this.toastService.warning('Không thể khôi phục trạng thái đơn hàng đã lưu.');

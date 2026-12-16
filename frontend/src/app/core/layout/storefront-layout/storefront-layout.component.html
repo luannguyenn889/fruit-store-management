@@ -59,6 +59,23 @@
       </div>
 
       <div class="sf-right">
+        <button
+          type="button"
+          class="sf-cart-btn"
+          (click)="openCartPage()"
+          [attr.aria-label]="activeOrderCode() ? 'Xem đơn hàng đang chờ thanh toán' : 'Mở giỏ hàng (' + cartItemCount() + ' mặt hàng)'"
+          [title]="activeOrderCode() ? 'Đơn hàng đang chờ: ' + activeOrderCode() : 'Giỏ hàng của bạn'"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="9" cy="21" r="1"/>
+            <circle cx="20" cy="21" r="1"/>
+            <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>
+          </svg>
+          @if (cartItemCount() > 0 || activeOrderCode()) {
+            <span class="sf-cart-badge">{{ activeOrderCode() ? '!' : cartItemCount() }}</span>
+          }
+        </button>
+
         @if (isLoggedIn()) {
           <div class="sf-user-box">
             <a routerLink="/profile" class="sf-user-meta" (click)="closeMobileMenu()">
@@ -133,6 +150,13 @@
               Trang quản trị
             </a>
           }
+          <button
+            type="button"
+            class="sf-mobile-link sf-mobile-cart-btn"
+            (click)="openCartPage()"
+          >
+            Giỏ hàng ({{ cartItemCount() }})
+          </button>
           @if (!isLoggedIn()) {
             <div class="sf-mobile-auth">
               <a routerLink="/login" (click)="closeMobileMenu()" class="sf-btn-outline">Đăng nhập</a>

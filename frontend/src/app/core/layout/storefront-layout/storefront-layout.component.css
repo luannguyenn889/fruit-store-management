@@ -116,6 +116,58 @@
   gap: 12px;
 }
 
+.sf-cart-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.sf-cart-btn:hover {
+  border-color: var(--color-brand-700);
+  background-color: var(--color-brand-50);
+  color: var(--color-brand-700);
+}
+
+.sf-cart-btn svg {
+  width: 19px;
+  height: 19px;
+}
+
+.sf-cart-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-brand-700);
+  color: var(--color-surface);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--color-surface);
+}
+
+.sf-mobile-cart-btn {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  cursor: pointer;
+}
+
 .sf-user-box {
   display: flex;
   align-items: center;

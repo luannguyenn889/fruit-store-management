@@ -75,7 +75,7 @@
               @for (day of report.daily; track day.report_date) {
                 <div class="revenue-chart-column">
                   <span class="chart-value" [attr.title]="formatVnd(day.net_revenue)">
-                    {{ formatVnd(day.net_revenue) }}
+                    {{ formatCompactVnd(day.net_revenue) }}
                   </span>
                   <div class="chart-bar-track">
                     <div

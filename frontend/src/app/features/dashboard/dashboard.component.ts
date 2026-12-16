@@ -41,6 +41,9 @@ export class DashboardComponent implements OnInit {
   canOpenReports = computed(() =>
     this.authService.hasRole('ADMIN', 'MANAGER', 'WAREHOUSE')
   );
+  canOpenProcurement = computed(() =>
+    this.authService.hasRole('ADMIN', 'MANAGER', 'WAREHOUSE')
+  );
   todayLabel = new Date().toLocaleDateString('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -168,6 +171,19 @@ export class DashboardComponent implements OnInit {
     const num = Number(priceStr);
     if (Number.isNaN(num)) return '0 ₫';
     return `${num.toLocaleString('vi-VN')} ₫`;
+  }
+
+  /** Định dạng số tiền rút gọn hiển thị trên đầu cột biểu đồ, ví dụ `3,1 tr` hoặc `450k` */
+  formatCompactVnd(priceStr: string | number): string {
+    const num = Number(priceStr);
+    if (!Number.isFinite(num)) return '0';
+    if (Math.abs(num) >= 1_000_000) {
+      return `${(num / 1_000_000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} tr`;
+    }
+    if (Math.abs(num) >= 1_000) {
+      return `${Math.round(num / 1_000).toLocaleString('vi-VN')}k`;
+    }
+    return `${Math.round(num).toLocaleString('vi-VN')} ₫`;
   }
 
   /** Chuyển mã đơn vị tính sang nhãn hiển thị */

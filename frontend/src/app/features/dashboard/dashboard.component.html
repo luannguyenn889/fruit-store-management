@@ -18,14 +18,15 @@
       </div>
 
       <div class="welcome-right">
-        <button
-          type="button"
-          class="secondary-action-btn btn-disabled-muted"
-          disabled
-          title="Chức năng nhập hàng NCC đang phát triển"
-        >
-          Nhập hàng nhanh
-        </button>
+        @if (canOpenProcurement()) {
+          <button
+            type="button"
+            class="secondary-action-btn"
+            routerLink="/procurement"
+          >
+            Nhập hàng nhanh
+          </button>
+        }
 
         <button type="button" class="primary-green-btn" routerLink="/catalog">
           Quản lý Sản phẩm
@@ -169,7 +170,7 @@
               @for (day of report.revenue_last_7_days; track day.report_date) {
                 <div class="revenue-chart-column">
                   <span class="chart-value" [attr.title]="formatVnd(day.net_revenue)">
-                    {{ formatVnd(day.net_revenue) }}
+                    {{ formatCompactVnd(day.net_revenue) }}
                   </span>
                   <div class="chart-bar-track">
                     <div
