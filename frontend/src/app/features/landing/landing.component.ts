@@ -1,10 +1,11 @@
 /**
  * Module: features/landing/landing.component.ts
- * Nhiệm vụ: Trang Landing Page giới thiệu dự án FruitStore Management System (Fresh Orchard)
- *           tại đường dẫn gốc `/` cho khách vãng lai & khách hàng:
- *           - Hero giới thiệu thương hiệu & giá trị cốt lõi.
- *           - Hiển thị 4 sản phẩm nổi bật từ dữ liệu thật `CatalogService`.
- *           - Trình bày quy trình Kho FEFO và sơ đồ tương tác 6 Enterprise Services (SOA).
+ * Nhiệm vụ: Trang Landing Page giới thiệu thương hiệu trái cây tươi Fresh Orchard
+ *           tại đường dẫn gốc `/` hướng đến khách hàng:
+ *           - Hero giới thiệu giá trị cốt lõi & cam kết nguồn gốc.
+ *           - Hiển thị 4 sản phẩm nổi bật đang mở bán từ `CatalogService`.
+ *           - Trình bày 6 cam kết chất lượng, quy trình giữ tươi 4 bước
+ *             và cẩm nang bộ sưu tập trái cây tương tác.
  */
 
 import { Component, OnInit, computed, signal } from '@angular/core';
@@ -14,15 +15,15 @@ import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/s
 import { CatalogService, Product } from '../../core/services/catalog.service';
 import { AuthService } from '../../core/services/auth.service';
 
-export interface SoaNodeInfo {
+export interface FruitCollectionInfo {
   id: string;
   name: string;
-  port: string;
-  db: string;
-  status: 'LIVE' | 'NEXT';
-  statusLabel: string;
+  tag: string;
+  originNote: string;
+  badgeLabel: string;
   summary: string;
   highlights: string[];
+  shopQuery?: string;
 }
 
 @Component({
@@ -36,75 +37,67 @@ export class LandingComponent implements OnInit {
   featuredProducts = signal<Product[]>([]);
   isLoadingProducts = signal(true);
   failedImageIds = signal<Record<string, boolean>>({});
-  selectedNodeId = signal<string>('inventory');
+  selectedCollectionId = signal<string>('tropical');
 
   isLoggedIn = computed(() => this.authService.isLoggedIn());
 
-  readonly soaNodes: SoaNodeInfo[] = [
+  readonly fruitCollections: FruitCollectionInfo[] = [
     {
-      id: 'gateway',
-      name: 'API Gateway',
-      port: ':8000',
-      db: 'Stateless Proxy',
-      status: 'LIVE',
-      statusLabel: 'Đang hoạt động',
-      summary: 'Điểm tiếp nhận tập trung: xác thực JWT, kiểm soát Rate Limit, CORS và gắn mã truy vết X-Request-ID.',
-      highlights: ['JWT Verification', 'Rate Limit Brute-force & Chatbot', 'SSE Streaming Proxy']
+      id: 'tropical',
+      name: 'Đặc sản Vườn Việt',
+      tag: '3 miền',
+      originNote: 'Thu hoạch đúng vụ tại Đà Lạt, Bến Tre, Đồng Tháp, Lục Ngạn',
+      badgeLabel: 'Tươi mới mỗi ngày',
+      summary:
+        'Tuyển chọn những thức quả đặc sản trứ danh như xoài cát Hòa Lộc, bưởi da xanh Bến Tre, sầu riêng Ri6 hay dâu tây Đà Lạt. Quả được hái khi đạt độ chín tự nhiên để giữ trọn vị ngọt thanh và hương thơm đặc trưng.',
+      highlights: ['Thu hoạch đúng độ chín', 'Hỗ trợ nông sản Việt', 'Giá tốt theo mùa']
     },
     {
-      id: 'auth',
-      name: 'Auth Service',
-      port: ':8001',
-      db: 'fruitstore_auth_db',
-      status: 'LIVE',
-      statusLabel: 'Đang hoạt động',
-      summary: 'Quản lý danh tính, Refresh Token băm, phân quyền RBAC 5 vai trò, Audit Log và OTP Gmail.',
-      highlights: ['RBAC 5 vai trò', 'Audit Log bất biến', 'OTP 6 chữ số qua Gmail']
+      id: 'imported',
+      name: 'Nhập khẩu Tuyển chọn',
+      tag: 'Chính ngạch',
+      originNote: 'Mỹ, Úc, New Zealand, Hàn Quốc, Nam Phi',
+      badgeLabel: 'Chuỗi lạnh 2–8°C',
+      summary:
+        'Táo Envy giòn ngọt, cherry đỏ mọng, nho mẫu đơn Hàn Quốc hay kiwi vàng Zespri được nhập khẩu chính ngạch và bảo quản xuyên suốt trong nhiệt độ tiêu chuẩn để giữ nguyên độ giòn và hàm lượng dinh dưỡng.',
+      highlights: ['Đầy đủ tem xuất xứ', 'Giòn ngọt đồng đều', 'Bảo quản mát 2–8°C']
     },
     {
-      id: 'catalog',
-      name: 'Catalog Service',
-      port: ':8002',
-      db: 'fruitstore_catalog_db',
-      status: 'LIVE',
-      statusLabel: 'Đang hoạt động',
-      summary: 'Quản lý danh mục, SKU, đơn vị tính (kg/hộp/quả), ảnh ngoài DB và lịch sử đổi giá PriceHistory.',
-      highlights: ['Ảnh lưu ngoài DB (NFR-K04)', 'Lịch sử giá SELECT FOR UPDATE', 'Chuẩn bảo quản theo loại quả']
+      id: 'gifts',
+      name: 'Hộp quà Biếu tặng',
+      tag: 'Trang trọng',
+      originNote: 'Phối quả theo nhu cầu · Thăm hỏi, lễ Tết, tri ân',
+      badgeLabel: 'Đóng gói tinh tế',
+      summary:
+        'Những set hộp quà trái cây cao cấp kết hợp hài hòa giữa trái cây nhập khẩu và đặc sản Việt Nam. Phù hợp làm quà tặng đối tác, người thân hoặc thăm hỏi sức khỏe với hình thức lịch sự, chỉn chu.',
+      highlights: ['Phối quả theo ngân sách', 'Đóng gói chống dập', 'Tặng kèm thiệp chúc']
     },
     {
-      id: 'inventory',
-      name: 'Inventory Service',
-      port: ':8003',
-      db: 'fruitstore_inventory_db',
-      status: 'LIVE',
-      statusLabel: 'Đang hoạt động',
-      summary: 'Quản lý NCC, phiếu nhập kho, lô hàng FEFO, giữ chỗ TTL 15 phút và sổ cái biến động bất biến.',
-      highlights: ['Xuất ưu tiên lô cận hạn (FEFO)', 'Chống Over-selling', 'Idempotency-Key & Hao hụt']
+      id: 'wellness',
+      name: 'Sống khỏe & Eat Clean',
+      tag: 'Giàu vitamin',
+      originNote: 'Thực đơn gia đình, mẹ bầu & người tập luyện',
+      badgeLabel: 'Giàu dưỡng chất',
+      summary:
+        'Việt quất, bơ sáp 034, cam vàng Navel, chanh dây tím hay thanh long ruột đỏ — nguồn vitamin C, chất xơ và chất chống oxy hóa tự nhiên giúp bổ sung năng lượng lành mạnh mỗi ngày.',
+      highlights: ['Ngọt thanh tự nhiên', 'Giàu chất xơ & Vitamin', 'Dễ chế biến sinh tố']
     },
     {
-      id: 'chatbot',
-      name: 'Chatbot AI Service',
-      port: ':8007',
-      db: 'fruitstore_chatbot_db',
-      status: 'LIVE',
-      statusLabel: 'Đang hoạt động',
-      summary: 'Trợ lý Gemini Function Calling tra cứu giá, tồn kho thật, nhận diện ảnh trái cây và Streaming SSE.',
-      highlights: ['Gemini Vision & Tool Use', 'SSE Streaming theo thời gian thực', 'Giới hạn phạm vi & Cooldown']
-    },
-    {
-      id: 'order',
-      name: 'Order, Payment & Reporting',
-      port: ':8004–8006',
-      db: 'order / payment / reporting DB',
-      status: 'NEXT',
-      statusLabel: 'Lộ trình Sprint 2–3',
-      summary: 'Bán hàng quầy POS, đặt đơn Online nhận tại cửa hàng, thanh toán mô phỏng Saga và Read-Model báo cáo.',
-      highlights: ['Saga bù trừ phân tán', 'Hóa đơn POS cân lẻ kg', 'Dashboard Read-Model độc lập']
+      id: 'assistant',
+      name: 'Tư vấn cùng Trợ lý AI',
+      tag: '24/7',
+      originNote: 'Nhắn tin hoặc gửi ảnh trái cây ngay tại góc màn hình',
+      badgeLabel: 'Hỗ trợ tức thì',
+      summary:
+        'Bạn chưa biết chọn loại quả nào hợp khẩu vị, muốn xem giá bán hôm nay hay cách bảo quản tại nhà? Hãy mở khung chat Trợ lý AI ở góc phải dưới để được gợi ý nhanh chóng và chính xác.',
+      highlights: ['Tra cứu giá & hàng sẵn có', 'Nhận diện ảnh trái cây', 'Mẹo chọn & bảo quản']
     }
   ];
 
-  selectedNode = computed(
-    () => this.soaNodes.find(n => n.id === this.selectedNodeId()) ?? this.soaNodes[3]
+  selectedCollection = computed(
+    () =>
+      this.fruitCollections.find(c => c.id === this.selectedCollectionId()) ??
+      this.fruitCollections[0]
   );
 
   constructor(
@@ -132,8 +125,8 @@ export class LandingComponent implements OnInit {
     });
   }
 
-  selectSoaNode(id: string): void {
-    this.selectedNodeId.set(id);
+  selectCollection(id: string): void {
+    this.selectedCollectionId.set(id);
   }
 
   getProductImageUrl(product: Product): string | null {
