@@ -7,7 +7,7 @@ Nhiệm vụ: Nạp cấu hình môi trường cho API Gateway (cổng 8000), ba
 
 import json
 from typing import List, Union
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +34,11 @@ class GatewaySettings(BaseSettings):
     PAYMENT_SERVICE_URL: str = "http://localhost:8005"
     REPORTING_SERVICE_URL: str = "http://localhost:8006"
     CHATBOT_SERVICE_URL: str = "http://localhost:8007"
+    CHATBOT_REDIS_URL: str = ""
+    CHATBOT_RATE_LIMIT_MAX: int = Field(default=15, ge=1)
+    CHATBOT_MAX_INFLIGHT: int = Field(default=8, ge=1)
+    CHATBOT_MAX_BODY_BYTES: int = Field(default=6_300_000, ge=1)
+    CHATBOT_PROXY_TIMEOUT_SECONDS: float = Field(default=45, gt=0, allow_inf_nan=False)
 
     # Cấu hình CORS cho Angular Frontend
     CORS_ORIGINS: Union[List[str], str] = [

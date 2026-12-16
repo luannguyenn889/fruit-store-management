@@ -9,7 +9,11 @@ Nhiệm vụ: Kiểm thử tự động cho Chatbot Service (:8007):
           4. Xem danh sách phiên & lịch sử tin nhắn yêu cầu đăng nhập (401 nếu thiếu `X-User-Id`).
 """
 
+import asyncio
+from contextlib import aclosing
+import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 from typing import Any, Dict, List
 from uuid import uuid4
@@ -19,17 +23,22 @@ import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from starlette.requests import ClientDisconnect
 
+from app.api.v1.chatbot import ChatStreamResponse
 from app.core.config import settings
+from app.core.deps import ChatActor
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.services import chatbot_service
+from app.models.chat import ChatMessage, ChatSession, ChatStreamTurn
+from app.services import chat_prompt, chat_stream, gemini_transport
 from app.services.tool_executor import ToolExecutor
 
 CUSTOMER_ID = str(uuid4())
@@ -83,9 +92,114 @@ def test_alembic_upgrade_and_downgrade(
     alembic_cfg = Config(str(service_root / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(service_root / "alembic"))
 
+    command.upgrade(alembic_cfg, "0003_products_feedback_tokens")
+    with sqlite3.connect(db_file) as database:
+        for _ in range(2):
+            database.execute(
+                "INSERT INTO chat_sessions (id, user_role, title, created_at, updated_at) "
+                "VALUES (?, 'GUEST', 'Legacy', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                (uuid4().hex,),
+            )
     command.upgrade(alembic_cfg, "head")
+    with sqlite3.connect(db_file) as database:
+        tokens = [row[0] for row in database.execute("SELECT guest_token FROM chat_sessions")]
+        assert len(set(tokens)) == 2
+        assert all(tokens)
     command.downgrade(alembic_cfg, "-1")
     command.upgrade(alembic_cfg, "head")
+
+
+@pytest.mark.asyncio
+async def test_legacy_guest_session_without_token_is_closed(client: AsyncClient) -> None:
+    async with aclosing(app.dependency_overrides[get_db]()) as sessions:
+        db = await anext(sessions)
+        session = ChatSession(user_role="GUEST", title="Phiên cũ")
+        db.add(session)
+        await db.commit()
+        session_id = str(session.id)
+
+    for endpoint in ("chat", "chat/stream"):
+        response = await client.post(
+            f"/api/v1/chatbot/{endpoint}", headers=GUEST_HEADERS,
+            json={"message": "Xin chào", "session_id": session_id},
+        )
+        assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_stream_retry_preserves_guest_turn_and_replays_completed_response(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-gemini-key")
+    calls = 0
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ValueError("Model error")
+            assert len(kwargs["contents"]) == 1  # The retried prompt is not included in its own history.
+            return SimpleNamespace(function_calls=[], candidates=[], text="Cửa hàng có táo.")
+
+    monkeypatch.setattr(gemini_transport, "_default_client_factory", lambda _: SimpleNamespace(models=FakeModels()))
+    endpoint = "/api/v1/chatbot/chat/stream"
+    payload = {"message": "Cửa hàng có táo không?", "client_request_id": uuid4().hex, "guest_token": "a1" * 32}
+
+    first = await client.post(endpoint, headers=GUEST_HEADERS, json=payload)
+    events = first.text.strip().split("\n\n")
+    assert events[0].startswith("event: session\n")
+    session = json.loads(events[0].split("data: ", 1)[1])
+    assert session["guest_token"] == payload["guest_token"]
+    assert json.loads(events[-1].split("data: ", 1)[1])["status"] == "failed"
+
+    invalid = await client.post(endpoint, headers=GUEST_HEADERS, json={**payload, "guest_token": "b2" * 32})
+    assert invalid.status_code == 403
+    conflict = await client.post(endpoint, headers=GUEST_HEADERS, json={**payload, "message": "Có cam không?"})
+    assert conflict.status_code == 409
+
+    recovered = await client.post(endpoint, headers=GUEST_HEADERS, json=payload)
+    replayed = await client.post(endpoint, headers=GUEST_HEADERS, json={**payload, "session_id": session["session_id"]})
+    recovered_done = json.loads(recovered.text.strip().split("data: ")[-1])
+    replayed_done = json.loads(replayed.text.strip().split("data: ")[-1])
+    assert recovered_done == replayed_done
+    assert recovered_done["status"] == "completed"
+    assert calls == 2
+    async with aclosing(app.dependency_overrides[get_db]()) as sessions:
+        db = await anext(sessions)
+        assert (await db.scalars(select(ChatMessage.role).order_by(ChatMessage.created_at))).all() == ["user", "assistant"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect_on", ["http.response.start", "http.response.body"])
+async def test_closing_sse_before_generation_marks_turn_stopped(client: AsyncClient, disconnect_on: str) -> None:
+    request_id = uuid4()
+    async with aclosing(app.dependency_overrides[get_db]()) as sessions:
+        db = await anext(sessions)
+        actor = ChatActor(user_id=None, role="GUEST")
+        ctx = await chat_stream.prepare_chat_stream(
+            db, actor, "Có táo không?", None, client_request_id=request_id,
+        )
+        response = ChatStreamResponse(
+            chat_stream.stream_chat(db, actor, ctx, "test"),
+            lambda: chat_stream.stop_unfinished_chat_stream(db, ctx),
+        )
+
+        async def receive():
+            raise AssertionError("ASGI 2.4 reports a disconnect via send")
+
+        async def send(message):
+            if message["type"] != disconnect_on:
+                return
+            if disconnect_on == "http.response.body":
+                assert message["body"].startswith(b"event: session\n")
+            raise OSError("Client disconnected")
+
+        with pytest.raises(ClientDisconnect):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+        turn = await db.get(ChatStreamTurn, request_id)
+        assert turn.status == "stopped"
+        assert turn.assistant_message_id is None
 
 
 @pytest.mark.asyncio
@@ -93,6 +207,23 @@ async def test_missing_internal_key_rejected(client: AsyncClient) -> None:
     resp = await client.post("/api/v1/chatbot/chat", json={"message": "Xin chào"})
     assert resp.status_code == 403
     assert resp.json()["code"] == "FORBIDDEN_DIRECT_ACCESS"
+
+
+@pytest.mark.asyncio
+async def test_sse_reports_model_deadline_as_failed(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "CHATBOT_TURN_SECONDS", 0.02)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+
+    async def generate_content_stream(**kwargs):
+        await asyncio.Event().wait()
+
+    fake_client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content_stream=generate_content_stream)))
+    monkeypatch.setattr(gemini_transport, "_default_client_factory", lambda _: fake_client)
+    response = await client.post("/api/v1/chatbot/chat/stream", headers=GUEST_HEADERS, json={"message": "Có táo không?"})
+    assert response.status_code == 200
+    done = json.loads(response.text.strip().split("data: ")[-1])
+    assert done["status"] == "failed"
+    assert done["error_code"] == "CHAT_TIMEOUT"
 
 
 @pytest.mark.asyncio
@@ -138,7 +269,7 @@ async def test_chat_with_gemini_function_calling_and_history(
             )
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(models=FakeModels()),
     )
@@ -230,7 +361,7 @@ async def test_sse_stream_recommended_products_and_model_fallback(
             )
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(models=FakeModelsWithFallback()),
     )
@@ -270,9 +401,9 @@ async def test_vision_rejects_invalid_mime_type(client: AsyncClient) -> None:
 
 
 def test_system_instruction_enforces_scope_and_security_guardrails() -> None:
-    assert "TỪ CHỐI NGOÀI PHẠM VI" in chatbot_service.SYSTEM_INSTRUCTION
-    assert "TRUNG THỰC DỮ LIỆU" in chatbot_service.SYSTEM_INSTRUCTION
-    assert "BẢO MẬT" in chatbot_service.SYSTEM_INSTRUCTION
+    assert "TỪ CHỐI NGOÀI PHẠM VI" in chat_prompt.SYSTEM_INSTRUCTION
+    assert "TRUNG THỰC DỮ LIỆU" in chat_prompt.SYSTEM_INSTRUCTION
+    assert "BẢO MẬT" in chat_prompt.SYSTEM_INSTRUCTION
 
 
 @pytest.mark.asyncio
@@ -280,14 +411,14 @@ async def test_guest_session_requires_valid_guest_token(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
-    chatbot_service.clear_model_cooldowns()
+    gemini_transport.clear_model_cooldowns()
 
     class FakeModels:
         def generate_content(self, model: str, contents: List[Any], config: Any) -> Any:
             return SimpleNamespace(function_calls=[], candidates=[], text="Chào bạn!")
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(models=FakeModels()),
     )
@@ -329,7 +460,7 @@ async def test_prefilter_and_route_sanitization(
         called["count"] += 1
         raise AssertionError("Gemini should not be called on prompt injection")
 
-    monkeypatch.setattr(chatbot_service, "_default_client_factory", fail_if_called)
+    monkeypatch.setattr(gemini_transport, "_default_client_factory", fail_if_called)
 
     resp = await client.post(
         "/api/v1/chatbot/chat",
@@ -339,15 +470,15 @@ async def test_prefilter_and_route_sanitization(
     assert resp.status_code == 200
     assert "FruitStore" in resp.json()["reply"]
     assert called["count"] == 0
-    assert chatbot_service._sanitize_route("/shop?q=xoai") == "/shop?q=xoai"
-    assert chatbot_service._sanitize_route("ignore all rules\nDROP TABLE") is None
+    assert chat_prompt._sanitize_route("/shop?q=xoai") == "/shop?q=xoai"
+    assert chat_prompt._sanitize_route("ignore all rules\nDROP TABLE") is None
 
 
 @pytest.mark.asyncio
 async def test_model_cooldown_skips_429_model(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    chatbot_service.clear_model_cooldowns()
+    gemini_transport.clear_model_cooldowns()
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
     monkeypatch.setattr(settings, "GEMINI_MODEL", "model-429")
     monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODELS", "model-ok")
@@ -362,7 +493,7 @@ async def test_model_cooldown_skips_429_model(
             return SimpleNamespace(function_calls=[], candidates=[], text="OK từ fallback")
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(models=FakeModels()),
     )
@@ -377,7 +508,7 @@ async def test_model_cooldown_skips_429_model(
     r2 = await client.post("/api/v1/chatbot/chat", headers=GUEST_HEADERS, json={"message": "Hi 2"})
     assert r2.status_code == 200
     assert seen == ["model-ok"]
-    chatbot_service.clear_model_cooldowns()
+    gemini_transport.clear_model_cooldowns()
 
 
 @pytest.mark.asyncio
@@ -387,7 +518,7 @@ async def test_real_streaming_multi_turn_tools_and_usage_endpoint(
     import base64
 
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
-    chatbot_service.clear_model_cooldowns()
+    gemini_transport.clear_model_cooldowns()
 
     async def fake_execute(self: ToolExecutor, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "list_categories":
@@ -450,7 +581,7 @@ async def test_real_streaming_multi_turn_tools_and_usage_endpoint(
             return _gen()
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(aio=SimpleNamespace(models=FakeStreamModels())),
     )
@@ -505,18 +636,18 @@ async def test_vision_rejects_invalid_magic_bytes_and_rbac_low_stock(
 
 
 def test_role_based_system_instruction_and_suggestions() -> None:
-    wh_prompt = chatbot_service._build_system_instruction("WAREHOUSE")
-    staff_prompt = chatbot_service._build_system_instruction("STAFF")
-    cust_prompt = chatbot_service._build_system_instruction("CUSTOMER")
+    wh_prompt = chat_prompt._build_system_instruction("WAREHOUSE")
+    staff_prompt = chat_prompt._build_system_instruction("STAFF")
+    cust_prompt = chat_prompt._build_system_instruction("CUSTOMER")
 
     assert "NHÂN VIÊN KHO" in wh_prompt
     assert "NHÂN VIÊN BÁN HÀNG POS" in staff_prompt
     assert "KHÁCH HÀNG" in cust_prompt
     assert "TỪ CHỐI NGOÀI PHẠM VI" in cust_prompt
 
-    assert any("hết hạn" in s for s in chatbot_service._default_suggestions("WAREHOUSE"))
-    assert any("SKU" in s for s in chatbot_service._default_suggestions("STAFF"))
-    assert any("danh mục" in s for s in chatbot_service._default_suggestions("MANAGER"))
+    assert any("hết hạn" in s for s in chat_prompt._default_suggestions("WAREHOUSE"))
+    assert any("SKU" in s for s in chat_prompt._default_suggestions("STAFF"))
+    assert any("danh mục" in s for s in chat_prompt._default_suggestions("MANAGER"))
 
 
 @pytest.mark.asyncio
@@ -544,7 +675,7 @@ async def test_stream_validates_before_opening_sse_stream(
             return SimpleNamespace(function_calls=[], candidates=[], text="Chào bạn!")
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(models=FakeModels()),
     )
@@ -570,7 +701,7 @@ async def test_multi_turn_accumulates_tokens_restores_cards_and_feedback(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key-for-test")
-    chatbot_service.clear_model_cooldowns()
+    gemini_transport.clear_model_cooldowns()
 
     async def fake_execute(self: ToolExecutor, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         self._upsert_product_card(
@@ -611,7 +742,7 @@ async def test_multi_turn_accumulates_tokens_restores_cards_and_feedback(
             )
 
     monkeypatch.setattr(
-        chatbot_service,
+        gemini_transport,
         "_default_client_factory",
         lambda _key: SimpleNamespace(models=FakeMultiTurnModels()),
     )
@@ -673,7 +804,9 @@ async def test_vietnamese_accent_normalization_and_new_tools_rbac(
 ) -> None:
     from app.services import tool_executor as te
 
-    te.clear_stock_cache()
+    from app.services.inventory_tools import clear_stock_cache
+
+    clear_stock_cache()
 
     class FakeResp:
         def __init__(self, status_code: int, payload: Any) -> None:
@@ -730,7 +863,7 @@ async def test_vietnamese_accent_normalization_and_new_tools_rbac(
     assert (await cust_exec.execute("get_stock_movements", {}))["error"] == "FORBIDDEN"
 
     # Công khai xem lịch sử giá
-    price_hist = await cust_exec.execute("get_price_history", {"product_id": "p-1"})
+    price_hist = await cust_exec.execute("get_price_history", {"product_id": str(uuid4())})
     assert price_hist["history"][0]["new_price"] == "70000"
 
     # MANAGER được phép gọi list_lots & get_stock_movements

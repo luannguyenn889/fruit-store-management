@@ -3,9 +3,10 @@ Module: app.core.config (Chatbot Service)
 Nhiệm vụ: Quản lý cấu hình môi trường (.env) cho Chatbot Service (:8007):
           - Chuỗi kết nối `DATABASE_URL` tới `fruitstore_chatbot_db` (role `chatbot_user`).
           - Khóa nội bộ `INTERNAL_API_KEY` từ API Gateway và khi gọi sang Catalog/Inventory.
-          - Khóa `GEMINI_API_KEY` và tên model Gemini (`gemini-2.5-flash`).
+          - Khóa `GEMINI_API_KEY` và tên model Gemini chính và dự phòng.
 """
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,8 +29,12 @@ class ChatbotSettings(BaseSettings):
     ORDER_SERVICE_URL: str = "http://localhost:8004"
 
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash-lite"
-    GEMINI_FALLBACK_MODELS: str = "gemini-2.5-flash,gemini-2.0-flash,gemini-2.0-flash-lite"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.1-flash-lite"
+    CHATBOT_TURN_SECONDS: float = Field(default=25, gt=0, allow_inf_nan=False)
+    CHATBOT_WORKER_SLOTS: int = Field(default=4, ge=1)
+    CHATBOT_MAX_TOOL_CALLS: int = Field(default=8, ge=1)
+    CHATBOT_MAX_MODEL_ATTEMPTS: int = Field(default=8, ge=1)
 
     model_config = SettingsConfigDict(
         env_file=".env",

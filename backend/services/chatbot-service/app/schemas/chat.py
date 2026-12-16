@@ -16,6 +16,7 @@ class ChatRequest(BaseModel):
 
     message: str = Field(..., min_length=1, max_length=2000, description="Nội dung câu hỏi")
     session_id: Optional[UUID] = Field(default=None, description="ID phiên chat hiện tại")
+    client_request_id: Optional[UUID] = Field(default=None, description="Mã lượt SSE giữ nguyên khi thử lại")
     guest_token: Optional[str] = Field(default=None, max_length=64, description="Token xác thực phiên khách vãng lai")
     current_route: Optional[str] = Field(default=None, max_length=200, description="Đường dẫn trang đang xem")
     product_id: Optional[UUID] = Field(default=None, description="ID sản phẩm đang xem (nếu có)")

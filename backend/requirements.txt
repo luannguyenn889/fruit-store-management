@@ -29,6 +29,8 @@ requests>=2.32.0
 
 # HTTP Client bất đồng bộ (Dùng cho API Gateway proxy & gọi liên service)
 httpx>=0.28.0
+google-genai>=3.6.1,<4
+redis>=5.2,<9
 
 # Kiểm thử tự động (Unit Test, API Test & E2E Test)
 pytest>=8.3.0
