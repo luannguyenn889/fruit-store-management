@@ -2,7 +2,7 @@
  * Module: core/services/inventory.service.ts
  * Nhiệm vụ: Lớp Data-Access giao tiếp với Inventory Service (:8003) thông qua API Gateway
  *           (`${environment.apiBaseUrl}/inventory`).
- *           Cung cấp các phương thức type-safe cho Nhà cung cấp, Phiếu nhập kho,
+ *           Cung cấp các phương thức type-safe cho tồn khả dụng công khai, Nhà cung cấp, Phiếu nhập kho,
  *           Lô hàng FEFO, Tổng hợp tồn kho, Sổ cái biến động, Hao hụt và Điều chỉnh kiểm kê.
  */
 
@@ -215,6 +215,17 @@ export interface ProductStockSummary {
   expired_lots_count: number;
 }
 
+export interface PublicStockItem {
+  product_id: string;
+  sku: string | null;
+  product_name: string | null;
+  available_quantity: string;
+}
+
+export interface PublicStockSummaryResponse {
+  products: PublicStockItem[];
+}
+
 export interface StockSummaryResponse {
   total_products: number;
   total_available_quantity: string;
@@ -292,6 +303,10 @@ export class InventoryService {
   private readonly apiUrl = `${environment.apiBaseUrl}/inventory`;
 
   constructor(private http: HttpClient, private authService: AuthService) {}
+
+  getPublicStockSummary(): Observable<PublicStockSummaryResponse> {
+    return this.http.get<PublicStockSummaryResponse>(`${this.apiUrl}/stock/public`);
+  }
 
   // ===========================================================================
   // NHÀ CUNG CẤP (SUPPLIERS)

@@ -199,6 +199,7 @@
       aria-modal="true"
       aria-labelledby="customer-order-detail-title"
       (click)="$event.stopPropagation()"
+      (keydown)="onModalKeydown($event, '.profile-modal')"
     >
       <header class="profile-modal-header">
         <div>
@@ -215,7 +216,7 @@
         <div class="profile-order-meta">
           <span>Ngày đặt</span><strong>{{ order.created_at | date: 'dd/MM/yyyy HH:mm' }}</strong>
           <span>Trạng thái</span><strong>{{ formatStatusLabel(order.status) }}</strong>
-          <span>Thanh toán</span><strong>{{ order.payment_status }}</strong>
+          <span>Thanh toán</span><strong>{{ formatPaymentStatusLabel(order.payment_status) }}</strong>
           <span>Tổng tiền</span><strong>{{ formatVnd(order.total_amount) }}</strong>
           @if (order.note) {
             <span>Ghi chú nhận hàng</span><strong>{{ order.note }}</strong>
@@ -247,6 +248,7 @@
       aria-modal="true"
       aria-labelledby="cancel-customer-order-title"
       (click)="$event.stopPropagation()"
+      (keydown)="onModalKeydown($event, '.cancel-modal')"
     >
       <header class="profile-modal-header">
         <div>

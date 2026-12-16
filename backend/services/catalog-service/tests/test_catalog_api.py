@@ -165,6 +165,65 @@ async def test_rbac_staff_cannot_mutate_catalog(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_public_product_price_filter_and_sort(client: AsyncClient) -> None:
+    category_response = await client.post(
+        "/api/v1/catalog/categories",
+        headers=MANAGER_HEADERS,
+        json={"name": "Giá lọc kiểm thử"},
+    )
+    assert category_response.status_code == 201
+    category_id = category_response.json()["id"]
+
+    product_ids = []
+    for sku, price in (
+        ("PRICE-LOW", "50000.00"),
+        ("PRICE-MID", "150000.00"),
+        ("PRICE-HIGH", "400000.00"),
+    ):
+        response = await client.post(
+            "/api/v1/catalog/products",
+            headers=MANAGER_HEADERS,
+            json={
+                "category_id": category_id,
+                "sku": sku,
+                "name": sku,
+                "unit": "kg",
+                "price": price,
+                "default_shelf_life_days": 5,
+                "storage_condition": "AMBIENT",
+            },
+        )
+        assert response.status_code == 201
+        product_ids.append(response.json()["id"])
+
+    filtered = await client.get(
+        "/api/v1/catalog/products",
+        headers=PUBLIC_HEADERS,
+        params={
+            "min_price": "100000",
+            "max_price": "300000",
+            "sort_by": "price_asc",
+        },
+    )
+    assert filtered.status_code == 200
+    assert [item["id"] for item in filtered.json()["items"]] == [product_ids[1]]
+
+    ascending = await client.get(
+        "/api/v1/catalog/products",
+        headers=PUBLIC_HEADERS,
+        params={"sort_by": "price_asc", "size": 10},
+    )
+    assert [item["id"] for item in ascending.json()["items"]] == product_ids
+
+    descending = await client.get(
+        "/api/v1/catalog/products",
+        headers=PUBLIC_HEADERS,
+        params={"sort_by": "price_desc", "size": 10},
+    )
+    assert [item["id"] for item in descending.json()["items"]] == list(reversed(product_ids))
+
+
+@pytest.mark.asyncio
 async def test_full_catalog_and_price_history_lifecycle(
     client: AsyncClient,
 ) -> None:

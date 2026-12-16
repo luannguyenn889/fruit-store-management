@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -23,6 +23,8 @@ type ReportTab = 'revenue' | 'top-products' | 'inventory' | 'wastage';
   styleUrls: ['./reports.component.css']
 })
 export class ReportsComponent implements OnInit {
+  private readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
+
   canViewRevenue = computed(() => this.authService.hasRole('ADMIN', 'MANAGER'));
   activeTab = signal<ReportTab>('revenue');
   visibleTabs = computed(() => {
@@ -82,6 +84,38 @@ export class ReportsComponent implements OnInit {
       queryParams: { tab },
       queryParamsHandling: 'merge'
     });
+  }
+
+  onTabKeydown(event: KeyboardEvent, currentTab: ReportTab): void {
+    const tabs = this.visibleTabs();
+    const currentIndex = tabs.findIndex(tab => tab.key === currentTab);
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabs.length - 1;
+    else return;
+
+    event.preventDefault();
+    const nextTab = tabs[nextIndex];
+    this.selectTab(nextTab.key);
+    window.setTimeout(() => {
+      this.hostElement.nativeElement
+        .querySelector<HTMLElement>(`[data-report-tab="${nextTab.key}"]`)
+        ?.focus();
+    });
+  }
+
+  revenueBarHeight(value: string | number): number {
+    const maximum = Math.max(...(this.revenue()?.daily ?? []).map(day => Number(day.net_revenue)), 0);
+    const amount = Number(value);
+    return maximum > 0 && Number.isFinite(amount) ? Math.max(8, (amount / maximum) * 100) : 0;
+  }
+
+  salesBarWidth(value: string | number): number {
+    const maximum = Math.max(...this.topProducts().map(product => Number(product.revenue)), 0);
+    const amount = Number(value);
+    return maximum > 0 && Number.isFinite(amount) ? Math.max(3, (amount / maximum) * 100) : 0;
   }
 
   updateFromDate(event: Event): void {

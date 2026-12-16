@@ -9,7 +9,7 @@ Nhiệm vụ: Định nghĩa các REST API endpoints cho Catalog Service (tiền
 """
 
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
@@ -129,6 +129,9 @@ async def get_products(
     max_price: Optional[Decimal] = Query(
         default=None, ge=0, description="Giá tối đa"
     ),
+    sort_by: Optional[Literal["price_asc", "price_desc"]] = Query(
+        default=None, description="Sắp xếp theo giá tăng hoặc giảm dần"
+    ),
     status_filter: Optional[str] = Query(
         default=None,
         alias="status",
@@ -145,6 +148,7 @@ async def get_products(
         category_id=category_id,
         min_price=min_price,
         max_price=max_price,
+        sort_by=sort_by,
         status=status_filter,
     )
 

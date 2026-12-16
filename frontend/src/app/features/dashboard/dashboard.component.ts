@@ -35,6 +35,12 @@ export class DashboardComponent implements OnInit {
   canViewBusinessReports = computed(() =>
     this.authService.hasRole('ADMIN', 'MANAGER')
   );
+  canOpenPos = computed(() =>
+    this.authService.hasRole('ADMIN', 'MANAGER', 'STAFF')
+  );
+  canOpenReports = computed(() =>
+    this.authService.hasRole('ADMIN', 'MANAGER', 'WAREHOUSE')
+  );
   todayLabel = new Date().toLocaleDateString('vi-VN', {
     day: '2-digit',
     month: '2-digit',

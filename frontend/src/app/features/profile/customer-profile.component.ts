@@ -6,7 +6,7 @@
  *           - Hiển thị khối trạng thái trung thực cho mục Đơn hàng của tôi (chờ Order Service).
  */
 
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -30,6 +30,8 @@ import { PaginationComponent } from '../../shared/components/pagination/paginati
   styleUrls: ['./customer-profile.component.css']
 })
 export class CustomerProfileComponent implements OnInit {
+  private readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
+  private modalTrigger: HTMLElement | null = null;
   currentUser = computed(() => this.authService.currentUser());
   canViewMyOrders = computed(() => this.authService.hasRole('CUSTOMER'));
 
@@ -110,9 +112,13 @@ export class CustomerProfileComponent implements OnInit {
   }
 
   viewOrderDetails(order: Order): void {
+    this.modalTrigger = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
     this.selectedOrder.set(order);
     this.orderDetailError.set('');
     this.isLoadingOrderDetail.set(true);
+    this.focusAfterRender();
     this.orderService.getOrderById(order.id).subscribe({
       next: detail => {
         this.selectedOrder.set(detail);
@@ -130,17 +136,51 @@ export class CustomerProfileComponent implements OnInit {
   closeOrderDetails(): void {
     this.selectedOrder.set(null);
     this.orderDetailError.set('');
+    this.restoreModalFocus();
   }
 
   openCancelOrder(order: Order): void {
     if (order.status !== 'PENDING_PAYMENT') return;
+    this.modalTrigger = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
     this.cancelReason = 'Khách hàng hủy đơn từ trang tài khoản.';
     this.cancelOrderTarget.set(order);
+    this.focusAfterRender();
   }
 
   closeCancelOrder(): void {
     if (this.isCancellingOrder()) return;
     this.cancelOrderTarget.set(null);
+    this.restoreModalFocus();
+  }
+
+  onModalKeydown(event: KeyboardEvent, modalSelector: string): void {
+    if (event.key === 'Escape') {
+      if (this.cancelOrderTarget()) {
+        this.closeCancelOrder();
+      } else {
+        this.closeOrderDetails();
+      }
+      return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const modal = this.hostElement.nativeElement.querySelector<HTMLElement>(modalSelector);
+    if (!modal) return;
+    const focusable = Array.from(modal.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    ));
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 
   submitCancelOrder(): void {
@@ -157,6 +197,7 @@ export class CustomerProfileComponent implements OnInit {
       next: () => {
         this.isCancellingOrder.set(false);
         this.cancelOrderTarget.set(null);
+        this.restoreModalFocus();
         this.toastService.success(`Đã gửi yêu cầu hủy đơn ${order.order_code}.`);
         this.loadMyOrders(this.currentOrdersPage());
       },
@@ -182,6 +223,16 @@ export class CustomerProfileComponent implements OnInit {
     }
   }
 
+  formatPaymentStatusLabel(status: string): string {
+    switch (status) {
+      case 'UNPAID': return 'Chưa thanh toán';
+      case 'PAID': return 'Đã thanh toán';
+      case 'FAILED': return 'Thanh toán thất bại';
+      case 'REFUNDED': return 'Đã hoàn tiền';
+      default: return status;
+    }
+  }
+
   formatVnd(value: string | number): string {
     const amount = Number(value);
     return Number.isFinite(amount) ? `${Math.round(amount).toLocaleString('vi-VN')} đ` : '—';
@@ -197,6 +248,18 @@ export class CustomerProfileComponent implements OnInit {
   private syncProfileForm(user: User): void {
     this.profileFullName = user.full_name || '';
     this.profilePhone = user.phone || '';
+  }
+
+  private focusAfterRender(): void {
+    window.setTimeout(() => {
+      this.hostElement.nativeElement.querySelector<HTMLElement>(
+        '.profile-modal-header button'
+      )?.focus();
+    });
+  }
+
+  private restoreModalFocus(): void {
+    window.setTimeout(() => this.modalTrigger?.focus());
   }
 
   submitProfileUpdate(): void {

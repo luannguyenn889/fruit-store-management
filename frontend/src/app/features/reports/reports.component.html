@@ -23,12 +23,18 @@
       }
     </section>
 
-    <nav class="report-tabs" aria-label="Nhóm báo cáo">
+    <nav class="report-tabs" role="tablist" aria-label="Nhóm báo cáo">
       @for (tab of visibleTabs(); track tab.key) {
         <button
           type="button"
+          role="tab"
+          [id]="'report-tab-' + tab.key"
+          [attr.data-report-tab]="tab.key"
+          [attr.aria-selected]="activeTab() === tab.key"
+          [attr.tabindex]="activeTab() === tab.key ? 0 : -1"
           [class.active]="activeTab() === tab.key"
           (click)="selectTab(tab.key)"
+          (keydown)="onTabKeydown($event, tab.key)"
         >
           {{ tab.label }}
         </button>
@@ -36,7 +42,7 @@
     </nav>
 
     @if (activeTab() === 'revenue' && canViewRevenue()) {
-      <section class="report-section" aria-label="Báo cáo doanh thu">
+      <section class="report-section" id="report-panel-revenue" role="tabpanel" tabindex="0" aria-labelledby="report-tab-revenue" aria-label="Báo cáo doanh thu">
         <h2 class="section-title">Doanh thu</h2>
         @if (isLoadingRevenue()) {
           <app-skeleton-loader variant="kpi" [rows]="3"></app-skeleton-loader>
@@ -65,6 +71,23 @@
             </article>
           </div>
           @if (report.daily.length) {
+            <div class="revenue-chart" role="img" aria-label="Biểu đồ doanh thu thuần theo ngày">
+              @for (day of report.daily; track day.report_date) {
+                <div class="revenue-chart-column">
+                  <span class="chart-value" [attr.title]="formatVnd(day.net_revenue)">
+                    {{ formatVnd(day.net_revenue) }}
+                  </span>
+                  <div class="chart-bar-track">
+                    <div
+                      class="chart-bar"
+                      [style.height.%]="revenueBarHeight(day.net_revenue)"
+                      [attr.title]="formatVnd(day.net_revenue)"
+                    ></div>
+                  </div>
+                  <span class="chart-date">{{ day.report_date | date: 'dd/MM' }}</span>
+                </div>
+              }
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -91,7 +114,7 @@
     }
 
     @if (activeTab() === 'top-products' && canViewRevenue()) {
-      <section class="report-section" aria-label="Sản phẩm bán chạy">
+      <section class="report-section" id="report-panel-top-products" role="tabpanel" tabindex="0" aria-labelledby="report-tab-top-products" aria-label="Sản phẩm bán chạy">
         <h2 class="section-title">Sản phẩm bán chạy</h2>
         @if (isLoadingTopProducts()) {
           <app-skeleton-loader variant="table" [rows]="4" [columns]="4"></app-skeleton-loader>
@@ -101,6 +124,24 @@
             <button type="button" class="refresh-button" (click)="loadReports()">Thử lại</button>
           </div>
         } @else if (topProducts().length) {
+          <div class="top-products-chart" role="list" aria-label="Sản phẩm xếp theo doanh thu">
+            @for (product of topProducts(); track product.product_id) {
+              <div class="top-products-chart-row" role="listitem">
+                <div class="top-products-chart-label">
+                  <strong>{{ product.product_name }}</strong>
+                  <span>{{ formatQuantity(product.quantity_sold) }} {{ product.unit }}</span>
+                </div>
+                <div class="top-products-bar-track">
+                  <div
+                    class="top-products-bar"
+                    [style.width.%]="salesBarWidth(product.revenue)"
+                    [attr.title]="formatVnd(product.revenue)"
+                  ></div>
+                </div>
+                <strong class="top-products-chart-value">{{ formatVnd(product.revenue) }}</strong>
+              </div>
+            }
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -125,7 +166,7 @@
     }
 
     @if (activeTab() === 'inventory') {
-      <section class="report-section" aria-label="Tổng hợp tồn kho">
+      <section class="report-section" id="report-panel-inventory" role="tabpanel" tabindex="0" aria-labelledby="report-tab-inventory" aria-label="Tổng hợp tồn kho">
         <h2 class="section-title">Tồn kho</h2>
         @if (isLoadingInventory()) {
           <app-skeleton-loader variant="kpi" [rows]="3"></app-skeleton-loader>
@@ -180,7 +221,7 @@
     }
 
     @if (activeTab() === 'wastage') {
-      <section class="report-section" aria-label="Báo cáo hao hụt">
+      <section class="report-section" id="report-panel-wastage" role="tabpanel" tabindex="0" aria-labelledby="report-tab-wastage" aria-label="Báo cáo hao hụt">
         <h2 class="section-title">Hao hụt & hết hạn</h2>
         @if (isLoadingWastage()) {
           <app-skeleton-loader variant="table" [rows]="4" [columns]="4"></app-skeleton-loader>
