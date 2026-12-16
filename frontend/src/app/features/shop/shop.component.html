@@ -34,11 +34,96 @@
         />
       </div>
       <button type="submit" class="btn-search">Tìm kiếm</button>
-      @if (searchQuery || selectedCategoryId()) {
+      @if (searchQuery || selectedCategoryId() || priceRange() !== 'all' || sortBy()) {
         <button type="button" class="btn-reset" (click)="resetFilters()">Đặt lại</button>
       }
     </form>
+
+    <div class="catalog-controls" aria-label="Lọc và sắp xếp sản phẩm">
+      <label>
+        <span>Khoảng giá</span>
+        <select [value]="priceRange()" (change)="updatePriceRange($event)">
+          <option value="all">Mọi mức giá</option>
+          <option value="under-100k">Dưới 100.000 ₫</option>
+          <option value="100k-300k">100.000–300.000 ₫</option>
+          <option value="over-300k">Trên 300.000 ₫</option>
+        </select>
+      </label>
+      <label>
+        <span>Sắp xếp</span>
+        <select [value]="sortBy()" (change)="updateSortBy($event)">
+          <option value="">Mới cập nhật</option>
+          <option value="price_asc">Giá tăng dần</option>
+          <option value="price_desc">Giá giảm dần</option>
+        </select>
+      </label>
+      @if (stockError()) {
+        <div class="stock-load-error" role="status">
+          <span>{{ stockError() }}</span>
+          <button type="button" (click)="retryPublicStock()">Thử tải lại</button>
+        </div>
+      }
+    </div>
   </section>
+
+  @if (cart().length && !activeOrder()) {
+    <aside class="sticky-cart-summary" aria-label="Tóm tắt giỏ hàng">
+      <button type="button" class="sticky-cart-open" (click)="openCartDrawer($event)">
+        <span class="sticky-cart-count">{{ cartItemCount() }}</span>
+        <span>
+          <strong>{{ cartItemCount() }} mặt hàng</strong>
+          <small>{{ formatVnd(cartSubtotal()) }}</small>
+        </span>
+      </button>
+      <button type="button" class="checkout-button sticky-checkout" (click)="goToCheckout()">
+        Thanh toán ngay
+      </button>
+    </aside>
+  }
+
+  @if (isCartDrawerOpen()) {
+    <div class="cart-drawer-backdrop" (click)="closeCartDrawer()">
+      <section
+        class="cart-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cart-drawer-title"
+        (click)="$event.stopPropagation()"
+        (keydown)="onCartDrawerKeydown($event)"
+      >
+        <header class="cart-drawer-header">
+          <div>
+            <h2 id="cart-drawer-title">Giỏ hàng</h2>
+            <span>{{ cartItemCount() }} mặt hàng</span>
+          </div>
+          <button type="button" class="cart-drawer-close" aria-label="Đóng giỏ hàng" (click)="closeCartDrawer()">×</button>
+        </header>
+        <div class="cart-drawer-lines">
+          @for (line of cart(); track line.product.id) {
+            <article class="cart-drawer-line">
+              <div class="drawer-product-info">
+                <strong>{{ line.product.name }}</strong>
+                <span>{{ formatVnd(line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
+              </div>
+              <div class="drawer-quantity-controls">
+                <button type="button" [attr.aria-label]="'Giảm ' + line.product.name" (click)="adjustCartQuantity(line.product.id, -1)">−</button>
+                <span>{{ formatQty(line.quantity) }} {{ formatUnitLabel(line.product.unit) }}</span>
+                <button type="button" [attr.aria-label]="'Tăng ' + line.product.name" (click)="adjustCartQuantity(line.product.id, 1)">+</button>
+              </div>
+              <strong class="drawer-line-total">{{ formatVnd(lineTotal(line.product.price, line.quantity)) }}</strong>
+            </article>
+          }
+        </div>
+        <div class="cart-drawer-total">
+          <span>Tạm tính</span>
+          <strong>{{ formatVnd(cartSubtotal()) }}</strong>
+        </div>
+        <button type="button" class="checkout-button drawer-checkout" (click)="goToCheckout()">
+          Đến thanh toán
+        </button>
+      </section>
+    </div>
+  }
 
   <!-- Thanh lọc danh mục trái cây -->
   <section class="category-bar" aria-label="Lọc theo danh mục trái cây">
@@ -93,6 +178,7 @@
           <article class="product-card">
             <div class="card-visual" [class.has-photo]="!!getProductImageUrl(p)">
               <span class="category-chip">{{ p.category_name || 'Trái cây tươi' }}</span>
+              <span class="stock-badge" [class]="stockClass(p)">{{ stockLabel(p) }}</span>
               @if (getProductImageUrl(p); as imgUrl) {
                 <img
                   [src]="imgUrl"
@@ -127,21 +213,23 @@
                 <span class="price-value">{{ formatVnd(p.price) }}</span>
                 <span class="price-unit">/ {{ formatUnitLabel(p.unit) }}</span>
               </div>
-              <button
-                type="button"
-                class="btn-detail"
-                (click)="openProductDetail(p)"
-              >
-                Xem chi tiết
-              </button>
-              <button
-                type="button"
-                class="btn-add-to-cart"
-                [disabled]="!!activeOrder()"
-                (click)="addToCart(p)"
-              >
-                Thêm giỏ
-              </button>
+              <div class="card-actions">
+                <button
+                  type="button"
+                  class="btn-detail"
+                  (click)="openProductDetail(p)"
+                >
+                  Xem chi tiết
+                </button>
+                <button
+                  type="button"
+                  class="btn-add-to-cart"
+                  [disabled]="!canAddProduct(p)"
+                  (click)="addToCart(p)"
+                >
+                  {{ stockQuantity(p) === 0 ? 'Hết hàng' : 'Thêm giỏ' }}
+                </button>
+              </div>
             </div>
           </article>
         }
@@ -177,7 +265,9 @@
             <span class="order-code-label">Đơn hàng</span>
             <h3>{{ order.order_code }}</h3>
           </div>
-          <span class="order-status">{{ order.status }}</span>
+          <span class="order-status" [class]="'status-' + order.status.toLowerCase()">
+            {{ orderStatusLabel(order.status) }}
+          </span>
         </div>
 
         @if (order.status === 'PENDING_PAYMENT') {
@@ -214,12 +304,37 @@
                 <p>Nội dung thanh toán</p>
                 <code>{{ payment.qr_content }}</code>
               }
-              <p>
-                Phương thức: {{ payment.method }} · Trạng thái giao dịch: {{ payment.status }}
-              </p>
+              <p>Phương thức: {{ paymentMethodLabel(payment.method) }}</p>
+              <span class="payment-status-badge" [class]="'payment-' + payment.status.toLowerCase()">
+                {{ paymentStatusLabel(payment.status) }}
+              </span>
               <p class="payment-hint">
-                Trạng thái đơn sẽ được xác nhận từ hệ thống thanh toán. Không chuyển khoản nếu chưa thấy hướng dẫn QR hợp lệ.
+                @if (payment.method === 'BANK_QR') {
+                  Chỉ chuyển khoản theo mã QR và nội dung thanh toán ở trên. Trạng thái sẽ được hệ thống cập nhật sau khi nhận tiền.
+                } @else {
+                  Đây là cổng thanh toán mô phỏng dùng để kiểm thử. Chọn kết quả bên dưới để xác nhận luồng thanh toán.
+                }
               </p>
+              @if ((payment.method === 'VNPAY_MOCK' || payment.method === 'MOMO_MOCK') && payment.status === 'PENDING') {
+                <div class="mock-payment-actions">
+                  <button
+                    type="button"
+                    class="mock-payment-success"
+                    [disabled]="isSimulatingPayment()"
+                    (click)="simulatePaymentResult('SUCCEEDED')"
+                  >
+                    {{ isSimulatingPayment() ? 'Đang xác nhận...' : 'Mô phỏng thanh toán thành công' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="mock-payment-failure"
+                    [disabled]="isSimulatingPayment()"
+                    (click)="simulatePaymentResult('FAILED')"
+                  >
+                    Mô phỏng thanh toán thất bại
+                  </button>
+                </div>
+              }
             </div>
           } @else if (isCreatingPayment()) {
             <p class="cart-subtitle">Đang khởi tạo giao dịch thanh toán...</p>
@@ -233,7 +348,7 @@
             {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
           </button>
         } @else {
-          <p class="checkout-notice">Trạng thái hiện tại: {{ order.status }}.</p>
+          <p class="checkout-notice">Trạng thái hiện tại: {{ orderStatusLabel(order.status) }}.</p>
           <button type="button" class="refresh-order-button" (click)="startNewOrder()">
             Tiếp tục mua sắm
           </button>
@@ -259,6 +374,12 @@
               </div>
               <label class="quantity-field">
                 <span>Số lượng ({{ formatUnitLabel(line.product.unit) }})</span>
+                <div class="quantity-stepper">
+                  <button
+                    type="button"
+                    [attr.aria-label]="'Giảm ' + line.product.name"
+                    (click)="adjustCartQuantity(line.product.id, -1)"
+                  >−</button>
                 <input
                   type="number"
                   [min]="line.product.unit === 'kg' ? '0.001' : '1'"
@@ -267,6 +388,19 @@
                   [attr.aria-label]="'Số lượng ' + line.product.name"
                   (change)="updateCartQuantity(line.product.id, $event)"
                 />
+                  <button
+                    type="button"
+                    [attr.aria-label]="'Tăng ' + line.product.name"
+                    (click)="adjustCartQuantity(line.product.id, 1)"
+                  >+</button>
+                </div>
+                @if (line.product.unit === 'kg') {
+                  <div class="quantity-presets" aria-label="Chọn nhanh khối lượng">
+                    <button type="button" [class.active]="line.quantity === 0.5" (click)="setCartQuantity(line.product.id, 0.5)">0,5 kg</button>
+                    <button type="button" [class.active]="line.quantity === 1" (click)="setCartQuantity(line.product.id, 1)">1 kg</button>
+                    <button type="button" [class.active]="line.quantity === 2" (click)="setCartQuantity(line.product.id, 2)">2 kg</button>
+                  </div>
+                }
               </label>
               <strong class="line-total">
                 {{ formatVnd(lineTotal(line.product.price, line.quantity)) }}
@@ -286,10 +420,11 @@
         <div class="checkout-options">
           <div class="pickup-choice">
             <span class="option-label">Hình thức nhận hàng</span>
-            <label>
-              <input type="radio" name="fulfillment" checked />
-              Nhận tại cửa hàng — {{ pickupLocation }}
-            </label>
+            <div class="pickup-location-card">
+              <strong>Nhận tại cửa hàng</strong>
+              <span>{{ pickupLocation }}</span>
+              <span>Giờ mở cửa: 08:00–20:00 hằng ngày</span>
+            </div>
           </div>
           <label class="payment-method-field" for="shop-payment-method">
             <span class="option-label">Phương thức thanh toán</span>
@@ -335,6 +470,7 @@
       aria-modal="true"
       aria-labelledby="shop-product-modal-title"
       (click)="$event.stopPropagation()"
+      (keydown)="onProductModalKeydown($event)"
     >
       <div class="modal-header">
         <div>
@@ -352,6 +488,7 @@
       </div>
 
       <div class="modal-body">
+        <span class="stock-badge modal-stock-badge" [class]="stockClass(prod)">{{ stockLabel(prod) }}</span>
         @if (getProductImageUrl(prod); as modalImgUrl) {
           <div class="modal-photo-wrap">
             <img [src]="modalImgUrl" [alt]="prod.name" class="modal-photo" (error)="markImageFailed(prod.id)" />
@@ -394,10 +531,10 @@
         <button
           type="button"
           class="btn-add-to-cart"
-          [disabled]="!!activeOrder()"
+          [disabled]="!canAddProduct(prod)"
           (click)="addToCart(prod); closeProductDetail()"
         >
-          Thêm vào giỏ
+          {{ addButtonLabel(prod) }}
         </button>
         <button type="button" class="btn-close-modal" (click)="closeProductDetail()">Đóng</button>
       </div>

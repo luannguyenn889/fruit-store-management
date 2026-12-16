@@ -168,14 +168,29 @@
             <div class="revenue-chart" role="img" aria-label="Biểu đồ doanh thu thuần trong 7 ngày gần nhất">
               @for (day of report.revenue_last_7_days; track day.report_date) {
                 <div class="revenue-chart-column">
-                  <span class="chart-value">{{ formatVnd(day.net_revenue) }}</span>
+                  <span class="chart-value" [attr.title]="formatVnd(day.net_revenue)">
+                    {{ formatVnd(day.net_revenue) }}
+                  </span>
                   <div class="chart-bar-track">
-                    <div class="chart-bar" [style.height.%]="revenueBarHeight(day.net_revenue)"></div>
+                    <div
+                      class="chart-bar"
+                      [style.height.%]="revenueBarHeight(day.net_revenue)"
+                      [attr.title]="formatVnd(day.net_revenue)"
+                    ></div>
                   </div>
                   <span class="chart-date">{{ formatReportDate(day.report_date) }}</span>
                 </div>
               }
             </div>
+            <table class="sr-only">
+              <caption>Doanh thu thuần trong 7 ngày gần nhất</caption>
+              <thead><tr><th scope="col">Ngày</th><th scope="col">Doanh thu thuần</th></tr></thead>
+              <tbody>
+                @for (day of report.revenue_last_7_days; track day.report_date) {
+                  <tr><td>{{ formatReportDate(day.report_date) }}</td><td>{{ formatVnd(day.net_revenue) }}</td></tr>
+                }
+              </tbody>
+            </table>
           } @else {
             <div class="empty-state-panel">
               <p class="empty-state-title">Chưa có dữ liệu doanh thu</p>
@@ -305,7 +320,8 @@
         </div>
 
         <div class="quick-tiles-grid">
-          <button type="button" class="action-tile" routerLink="/reports">
+          @if (canOpenPos()) {
+          <button type="button" class="action-tile" routerLink="/pos">
             <div class="tile-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="2" y="3" width="20" height="14" rx="2"/>
@@ -315,8 +331,9 @@
             </div>
             <span class="tile-label">Mở POS thu ngân</span>
           </button>
+          }
 
-          <button type="button" class="action-tile disabled" disabled title="Chức năng đang phát triển">
+          <button type="button" class="action-tile" routerLink="/inventory">
             <div class="tile-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
@@ -337,7 +354,8 @@
             <span class="tile-label">Thêm mặt hàng</span>
           </button>
 
-          <button type="button" class="action-tile disabled" disabled title="Chức năng đang phát triển">
+          @if (canOpenReports()) {
+          <button type="button" class="action-tile" routerLink="/reports">
             <div class="tile-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -347,6 +365,7 @@
             </div>
             <span class="tile-label">Xem báo cáo</span>
           </button>
+          }
         </div>
       </div>
     </section>

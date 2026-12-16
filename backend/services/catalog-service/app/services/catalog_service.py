@@ -182,6 +182,7 @@ async def list_products(
     category_id: Optional[UUID] = None,
     min_price: Optional[Decimal] = None,
     max_price: Optional[Decimal] = None,
+    sort_by: Optional[str] = None,
     status: Optional[str] = None,
 ) -> PaginatedProductsResponse:
     """Tìm kiếm, lọc và phân trang danh sách sản phẩm (FR-B01)."""
@@ -193,6 +194,7 @@ async def list_products(
         category_id=category_id,
         min_price=min_price,
         max_price=max_price,
+        sort_by=sort_by,
         status=status,
     )
     pages = math.ceil(total / size) if total > 0 else 1

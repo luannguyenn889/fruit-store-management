@@ -6,7 +6,7 @@
  *           - Hỗ trợ giỏ hàng theo đơn vị, tạo đơn ONLINE, khởi tạo thanh toán và đếm ngược TTL 15 phút.
  */
 
-import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
@@ -21,6 +21,7 @@ import {
 import { ChatContextService } from '../../core/services/chat-context.service';
 import { Order, OrderService } from '../../core/services/order.service';
 import { Payment, PaymentMethod, PaymentService } from '../../core/services/payment.service';
+import { InventoryService } from '../../core/services/inventory.service';
 import { ToastService } from '../../core/services/toast.service';
 import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/storefront-layout.component';
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
@@ -50,9 +51,14 @@ export class ShopComponent implements OnInit {
 
   searchQuery = '';
   selectedCategoryId = signal<string>('');
+  priceRange = signal('all');
+  sortBy = signal<'' | 'price_asc' | 'price_desc'>('');
 
   isLoading = signal(false);
   loadError = signal('');
+  stockByProduct = signal<Record<string, number>>({});
+  isStockLoaded = signal(false);
+  stockError = signal('');
 
   selectedProduct = signal<Product | null>(null);
   failedImageIds = signal<Set<string>>(new Set());
@@ -77,8 +83,11 @@ export class ShopComponent implements OnInit {
   isRefreshingOrder = signal(false);
   checkoutError = signal('');
   paymentError = signal('');
+  isCartDrawerOpen = signal(false);
+  isSimulatingPayment = signal(false);
 
   private catalogService = inject(CatalogService);
+  private inventoryService = inject(InventoryService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
   private chatContext = inject(ChatContextService);
@@ -86,14 +95,22 @@ export class ShopComponent implements OnInit {
   private orderService = inject(OrderService);
   private paymentService = inject(PaymentService);
   private toastService = inject(ToastService);
+  private hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private countdownHandle: ReturnType<typeof setInterval> | null = null;
   private paymentIdempotencyKey = '';
+  private productModalTrigger: HTMLElement | null = null;
+  private cartDrawerTrigger: HTMLElement | null = null;
+  private readonly cartStorageKey = 'fruitstore_shop_cart_v1';
+  private readonly orderStorageKey = 'fruitstore_shop_active_order_v1';
 
   ngOnInit(): void {
     this.destroyRef.onDestroy(() => {
       this.chatContext.clearActiveProduct();
       this.clearCountdown();
     });
+    this.restoreCart();
+    this.restoreActiveOrder();
+    this.loadPublicStock();
     this.loadCategories();
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -103,11 +120,16 @@ export class ShopComponent implements OnInit {
           this.searchQuery = q;
           this.selectedCategoryId.set('');
         }
+
         this.loadProducts(1);
       });
   }
 
   addToCart(product: Product): void {
+    if (!this.canAddProduct(product)) {
+      this.toastService.warning('Sản phẩm hiện không có tồn khả dụng để thêm vào giỏ.');
+      return;
+    }
     if (this.activeOrder()) {
       this.toastService.warning('Vui lòng hoàn tất hoặc kiểm tra đơn hiện tại trước khi tạo đơn mới.');
       return;
@@ -118,12 +140,16 @@ export class ShopComponent implements OnInit {
       if (current) {
         return items.map(item =>
           item.product.id === product.id
-            ? { ...item, quantity: item.quantity + 1 }
+            ? {
+                ...item,
+                quantity: item.quantity + (product.unit === 'kg' ? 0.5 : 1)
+              }
             : item
         );
       }
       return [...items, { product, quantity: 1 }];
     });
+    this.persistCart();
     this.toastService.success(`${product.name} đã được thêm vào giỏ hàng.`);
   }
 
@@ -150,11 +176,36 @@ export class ShopComponent implements OnInit {
     this.cart.update(items =>
       items.map(item => item.product.id === productId ? { ...item, quantity: normalized } : item)
     );
+    this.persistCart();
     input.value = String(normalized);
+  }
+
+  adjustCartQuantity(productId: string, change: number): void {
+    const line = this.cart().find(item => item.product.id === productId);
+    if (!line) return;
+    const step = line.product.unit === 'kg' ? 0.5 : 1;
+    const minimum = line.product.unit === 'kg' ? 0.001 : 1;
+    const quantity = line.product.unit === 'kg'
+      ? Math.max(minimum, Math.round((line.quantity + change * step) * 1000) / 1000)
+      : Math.max(minimum, line.quantity + change * step);
+    this.cart.update(items =>
+      items.map(item => item.product.id === productId ? { ...item, quantity } : item)
+    );
+    this.persistCart();
+  }
+
+  setCartQuantity(productId: string, quantity: number): void {
+    const line = this.cart().find(item => item.product.id === productId);
+    if (!line || line.product.unit !== 'kg') return;
+    this.cart.update(items =>
+      items.map(item => item.product.id === productId ? { ...item, quantity } : item)
+    );
+    this.persistCart();
   }
 
   removeFromCart(productId: string): void {
     this.cart.update(items => items.filter(item => item.product.id !== productId));
+    this.persistCart();
   }
 
   selectPaymentMethod(value: string): void {
@@ -166,6 +217,7 @@ export class ShopComponent implements OnInit {
   startNewOrder(): void {
     this.activeOrder.set(null);
     this.activePayment.set(null);
+    this.clearPersistedOrder();
     this.paymentError.set('');
     this.checkoutError.set('');
     this.countdownExpired.set(false);
@@ -178,6 +230,81 @@ export class ShopComponent implements OnInit {
 
   quantityStep(unit: string): number {
     return unit === 'kg' ? 0.001 : 1;
+  }
+
+  stockQuantity(product: Product): number | null {
+    if (!this.isStockLoaded()) return null;
+    return this.stockByProduct()[product.id] ?? 0;
+  }
+
+  stockLabel(product: Product): string {
+    const quantity = this.stockQuantity(product);
+    if (quantity === null) return this.stockError() ? 'Chưa rõ tồn kho' : 'Đang kiểm tra tồn kho';
+    if (quantity <= 0) return 'Hết hàng';
+    return quantity <= 5 ? 'Sắp hết' : 'Còn hàng';
+  }
+
+  stockClass(product: Product): string {
+    const quantity = this.stockQuantity(product);
+    if (quantity === null) return 'stock-unknown';
+    if (quantity <= 0) return 'stock-out';
+    return quantity <= 5 ? 'stock-low' : 'stock-available';
+  }
+
+  canAddProduct(product: Product): boolean {
+    const quantity = this.stockQuantity(product);
+    return !this.activeOrder() && quantity !== null && quantity > 0;
+  }
+
+  addButtonLabel(product: Product): string {
+    if (this.activeOrder()) return 'Đơn đang chờ';
+    const quantity = this.stockQuantity(product);
+    if (quantity === null) return this.stockError() ? 'Tạm ngưng' : 'Đang kiểm tra';
+    return quantity <= 0 ? 'Hết hàng' : 'Thêm giỏ';
+  }
+
+  updatePriceRange(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLSelectElement)) return;
+    const value = target.value;
+    this.priceRange.set(value);
+    this.loadProducts(1);
+  }
+
+  updateSortBy(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLSelectElement)) return;
+    const value = target.value;
+    if (value === '' || value === 'price_asc' || value === 'price_desc') {
+      this.sortBy.set(value);
+      this.loadProducts(1);
+    }
+  }
+
+  openCartDrawer(event: Event): void {
+    this.cartDrawerTrigger = event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : null;
+    this.isCartDrawerOpen.set(true);
+    this.focusAfterRender('.cart-drawer-close');
+  }
+
+  closeCartDrawer(): void {
+    this.isCartDrawerOpen.set(false);
+    this.restoreFocus(this.cartDrawerTrigger);
+  }
+
+  onCartDrawerKeydown(event: KeyboardEvent): void {
+    this.handleDialogKeydown(event, '.cart-drawer');
+    if (event.key === 'Escape') this.closeCartDrawer();
+  }
+
+  goToCheckout(): void {
+    this.isCartDrawerOpen.set(false);
+    this.hostElement.nativeElement.querySelector('#shop-cart')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    this.hostElement.nativeElement.querySelector<HTMLElement>('#shop-cart .checkout-button')
+      ?.focus({ preventScroll: true });
   }
 
   checkout(): void {
@@ -208,6 +335,8 @@ export class ShopComponent implements OnInit {
         this.activePayment.set(null);
         this.paymentIdempotencyKey = `pay-${order.id}`;
         this.cart.set([]);
+        this.persistCart();
+        this.persistActiveOrder();
         this.isSubmittingCheckout.set(false);
         this.startCountdown(order);
         this.createPayment(order);
@@ -234,6 +363,7 @@ export class ShopComponent implements OnInit {
     this.orderService.getOrderById(order.id).subscribe({
       next: updated => {
         this.activeOrder.set(updated);
+        this.persistActiveOrder();
         this.isRefreshingOrder.set(false);
         if (updated.status !== 'PENDING_PAYMENT') {
           this.clearCountdown();
@@ -276,6 +406,8 @@ export class ShopComponent implements OnInit {
         size: this.pageSize(),
         q: this.searchQuery.trim() || undefined,
         category_id: this.selectedCategoryId() || undefined,
+        ...this.getPriceRangeParams(),
+        sort_by: this.sortBy() || undefined,
         status: 'ACTIVE'
       })
       .subscribe({
@@ -307,17 +439,62 @@ export class ShopComponent implements OnInit {
   resetFilters(): void {
     this.searchQuery = '';
     this.selectedCategoryId.set('');
+    this.priceRange.set('all');
+    this.sortBy.set('');
     this.loadProducts(1);
   }
 
   openProductDetail(product: Product): void {
+    this.productModalTrigger = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
     this.selectedProduct.set(product);
     this.chatContext.setActiveProduct(product.id, product.name);
+    this.focusAfterRender('.modal-close-btn');
   }
 
   closeProductDetail(): void {
     this.selectedProduct.set(null);
     this.chatContext.clearActiveProduct();
+    this.restoreFocus(this.productModalTrigger);
+  }
+
+  onProductModalKeydown(event: KeyboardEvent): void {
+    this.handleDialogKeydown(event, '.modal-dialog');
+    if (event.key === 'Escape') this.closeProductDetail();
+  }
+
+  simulatePaymentResult(status: 'SUCCEEDED' | 'FAILED'): void {
+    const payment = this.activePayment();
+    const order = this.activeOrder();
+    if (
+      !payment ||
+      !order ||
+      (payment.method !== 'VNPAY_MOCK' && payment.method !== 'MOMO_MOCK') ||
+      payment.status !== 'PENDING' ||
+      this.isSimulatingPayment()
+    ) return;
+
+    this.isSimulatingPayment.set(true);
+    this.paymentError.set('');
+    this.paymentService.simulateCallback({
+      payment_id: payment.id,
+      order_id: order.id,
+      provider_transaction_id: payment.provider_transaction_id || `MOCK-${Date.now()}`,
+      status,
+      provider_event_id: `evt-${payment.id}-${status}-${Date.now()}`
+    }).subscribe({
+      next: updated => {
+        this.activePayment.set(updated);
+        this.persistActiveOrder();
+        this.isSimulatingPayment.set(false);
+        this.refreshOrderStatus();
+      },
+      error: err => {
+        this.isSimulatingPayment.set(false);
+        this.paymentError.set(this.extractError(err, 'Không thể mô phỏng kết quả thanh toán.'));
+      }
+    });
   }
 
   getProductImageUrl(product: Product): string | null {
@@ -388,6 +565,7 @@ export class ShopComponent implements OnInit {
     ).subscribe({
       next: payment => {
         this.activePayment.set(payment);
+        this.persistActiveOrder();
         this.isCreatingPayment.set(false);
         if (payment.status === 'SUCCEEDED') this.refreshOrderStatus();
       },
@@ -424,6 +602,198 @@ export class ShopComponent implements OnInit {
     if (this.countdownHandle !== null) {
       clearInterval(this.countdownHandle);
       this.countdownHandle = null;
+    }
+  }
+
+  orderStatusLabel(status: string): string {
+    switch (status) {
+      case 'PENDING_PAYMENT': return 'Chờ thanh toán';
+      case 'PAID': return 'Đã thanh toán';
+      case 'PROCESSING': return 'Đang xử lý';
+      case 'SHIPPING': return 'Đang giao';
+      case 'COMPLETED': return 'Hoàn thành';
+      case 'CANCELLED': return 'Đã hủy';
+      case 'EXPIRED': return 'Hết hạn';
+      default: return status;
+    }
+  }
+
+  paymentMethodLabel(method: string): string {
+    switch (method) {
+      case 'BANK_QR': return 'Chuyển khoản VietQR';
+      case 'VNPAY_MOCK': return 'VNPay (mô phỏng)';
+      case 'MOMO_MOCK': return 'MoMo (mô phỏng)';
+      case 'CASH': return 'Tiền mặt';
+      default: return method;
+    }
+  }
+
+  paymentStatusLabel(status: string): string {
+    switch (status) {
+      case 'PENDING': return 'Đang chờ thanh toán';
+      case 'SUCCEEDED': return 'Đã thanh toán';
+      case 'FAILED': return 'Thanh toán thất bại';
+      case 'REFUNDED': return 'Đã hoàn tiền';
+      default: return status;
+    }
+  }
+
+  retryPublicStock(): void {
+    this.stockError.set('');
+    this.loadPublicStock();
+  }
+
+  private loadPublicStock(): void {
+    this.inventoryService.getPublicStockSummary().subscribe({
+      next: response => {
+        const stock: Record<string, number> = {};
+        for (const item of response.products) {
+          const quantity = Number(item.available_quantity);
+          stock[item.product_id] = Number.isFinite(quantity) ? quantity : 0;
+        }
+        this.stockByProduct.set(stock);
+        this.isStockLoaded.set(true);
+      },
+      error: () => {
+        this.stockError.set('Không thể tải tồn kho công khai. Vui lòng thử tải lại trang.');
+        this.isStockLoaded.set(false);
+      }
+    });
+  }
+
+  private getPriceRangeParams(): { min_price?: number; max_price?: number } {
+    switch (this.priceRange()) {
+      case 'under-100k': return { max_price: 99999.99 };
+      case '100k-300k': return { min_price: 100000, max_price: 300000 };
+      case 'over-300k': return { min_price: 300000.01 };
+      default: return {};
+    }
+  }
+
+  private restoreCart(): void {
+    try {
+      const saved = sessionStorage.getItem(this.cartStorageKey);
+      if (!saved) return;
+      const parsed: unknown = JSON.parse(saved);
+      if (!Array.isArray(parsed)) throw new Error('Dữ liệu giỏ hàng không hợp lệ.');
+      const restored = parsed.filter((line): line is { product: Product; quantity: number } =>
+        !!line &&
+        typeof line === 'object' &&
+        'product' in line &&
+        !!line.product &&
+        typeof line.product.id === 'string' &&
+        typeof line.quantity === 'number' &&
+        Number.isFinite(line.quantity) &&
+        line.quantity > 0
+      );
+      this.cart.set(restored);
+    } catch {
+      sessionStorage.removeItem(this.cartStorageKey);
+      this.toastService.warning('Không thể khôi phục giỏ hàng đã lưu. Bạn có thể chọn lại sản phẩm.');
+    }
+  }
+
+  private persistCart(): void {
+    try {
+      sessionStorage.setItem(this.cartStorageKey, JSON.stringify(this.cart()));
+    } catch {
+      this.toastService.warning('Không thể lưu giỏ hàng trong phiên trình duyệt này.');
+    }
+  }
+
+  private restoreActiveOrder(): void {
+    try {
+      const saved = sessionStorage.getItem(this.orderStorageKey);
+      if (!saved) return;
+      const data = JSON.parse(saved) as {
+        userId?: string;
+        order?: Order;
+        payment?: Payment | null;
+      };
+      const currentUserId = this.authService.currentUser()?.id;
+      const order = data.order;
+      const deadline = order ? new Date(order.created_at).getTime() + 15 * 60 * 1000 : 0;
+      if (
+        !order ||
+        !currentUserId ||
+        data.userId !== currentUserId ||
+        order.status !== 'PENDING_PAYMENT' ||
+        !Number.isFinite(deadline) ||
+        deadline <= Date.now()
+      ) {
+        this.clearPersistedOrder();
+        return;
+      }
+      this.activeOrder.set(order);
+      this.activePayment.set(data.payment ?? null);
+      this.paymentIdempotencyKey = `pay-${order.id}`;
+      this.startCountdown(order);
+      this.refreshOrderStatus();
+    } catch {
+      this.clearPersistedOrder();
+      this.toastService.warning('Không thể khôi phục trạng thái đơn hàng đã lưu.');
+    }
+  }
+
+  private persistActiveOrder(): void {
+    const order = this.activeOrder();
+    const userId = this.authService.currentUser()?.id;
+    const deadline = order ? new Date(order.created_at).getTime() + 15 * 60 * 1000 : 0;
+    if (
+      !order ||
+      !userId ||
+      order.status !== 'PENDING_PAYMENT' ||
+      !Number.isFinite(deadline) ||
+      deadline <= Date.now()
+    ) {
+      this.clearPersistedOrder();
+      return;
+    }
+    try {
+      sessionStorage.setItem(this.orderStorageKey, JSON.stringify({
+        userId,
+        order,
+        payment: this.activePayment()
+      }));
+    } catch {
+      this.toastService.warning('Không thể lưu trạng thái đơn hàng trong phiên trình duyệt này.');
+    }
+  }
+
+  private clearPersistedOrder(): void {
+    try {
+      sessionStorage.removeItem(this.orderStorageKey);
+    } catch {
+      this.toastService.warning('Không thể xóa trạng thái đơn hàng đã lưu khỏi phiên trình duyệt.');
+    }
+  }
+
+  private focusAfterRender(selector: string): void {
+    window.setTimeout(() => {
+      this.hostElement.nativeElement.querySelector<HTMLElement>(selector)?.focus();
+    });
+  }
+
+  private restoreFocus(target: HTMLElement | null): void {
+    window.setTimeout(() => target?.focus());
+  }
+
+  private handleDialogKeydown(event: KeyboardEvent, selector: string): void {
+    if (event.key !== 'Tab') return;
+    const dialog = this.hostElement.nativeElement.querySelector<HTMLElement>(selector);
+    if (!dialog) return;
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    ));
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
     }
   }
 

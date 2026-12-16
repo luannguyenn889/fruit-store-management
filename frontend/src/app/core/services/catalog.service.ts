@@ -112,6 +112,9 @@ export interface ProductFilterParams {
   size?: number;
   q?: string;
   category_id?: string;
+  min_price?: number;
+  max_price?: number;
+  sort_by?: 'price_asc' | 'price_desc';
   status?: string;
 }
 
@@ -153,6 +156,15 @@ export class CatalogService {
     }
     if (filters.category_id) {
       params = params.set('category_id', filters.category_id);
+    }
+    if (filters.min_price !== undefined) {
+      params = params.set('min_price', String(filters.min_price));
+    }
+    if (filters.max_price !== undefined) {
+      params = params.set('max_price', String(filters.max_price));
+    }
+    if (filters.sort_by) {
+      params = params.set('sort_by', filters.sort_by);
     }
     if (filters.status) {
       params = params.set('status', filters.status);

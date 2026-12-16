@@ -75,6 +75,7 @@ class ProductRepository:
         category_id: Optional[UUID] = None,
         min_price: Optional[Decimal] = None,
         max_price: Optional[Decimal] = None,
+        sort_by: Optional[str] = None,
         status: Optional[str] = None,
     ) -> Tuple[List[Product], int]:
         """
@@ -116,10 +117,15 @@ class ProductRepository:
                 selectinload(Product.category),
                 selectinload(Product.images),
             )
-            .order_by(Product.created_at.desc(), Product.name.asc())
             .offset(offset)
             .limit(size)
         )
+        if sort_by == "price_asc":
+            data_stmt = data_stmt.order_by(Product.price.asc(), Product.name.asc())
+        elif sort_by == "price_desc":
+            data_stmt = data_stmt.order_by(Product.price.desc(), Product.name.asc())
+        else:
+            data_stmt = data_stmt.order_by(Product.created_at.desc(), Product.name.asc())
         if filters:
             data_stmt = data_stmt.where(*filters)
 
