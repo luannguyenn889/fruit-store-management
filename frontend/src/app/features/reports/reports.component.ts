@@ -1,131 +1,206 @@
-/**
- * Module: features/reports/reports.component.ts
- * Nhiệm vụ: Khung màn hình Báo cáo & Phân tích quản trị (`/reports`) phân quyền theo RBAC
- *           (`ADMIN`, `MANAGER`, `WAREHOUSE`), hỗ trợ chuyển tab (`revenue`, `top-products`,
- *           `inventory`, `wastage`) qua query param `?tab=` để TV4 tích hợp `ReportService`.
- */
-
+import { Component, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Subscription } from 'rxjs';
 import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
 import { AuthService } from '../../core/services/auth.service';
+import {
+  InventoryReport,
+  ProductSalesSummary,
+  ReportService,
+  RevenueReport,
+  WastageReport
+} from '../../core/services/report.service';
+import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
 
-export type ReportTabKey = 'revenue' | 'top-products' | 'inventory' | 'wastage';
-
-interface ReportTabItem {
-  key: ReportTabKey;
-  label: string;
-  description: string;
-  requiresFinancialAccess: boolean;
-}
-
-const REPORT_TABS: readonly ReportTabItem[] = [
-  {
-    key: 'revenue',
-    label: 'Doanh thu theo kỳ',
-    description: 'Tổng hợp đơn hàng POS/Online, doanh thu gộp, chiết khấu và doanh thu thuần (FR-F01).',
-    requiresFinancialAccess: true
-  },
-  {
-    key: 'top-products',
-    label: 'Sản phẩm bán chạy',
-    description: 'Xếp hạng trái cây theo sản lượng, doanh thu, giá vốn ước tính và lợi nhuận gộp (FR-F02).',
-    requiresFinancialAccess: true
-  },
-  {
-    key: 'inventory',
-    label: 'Tồn kho & Sắp hết hạn',
-    description: 'Tổng tồn khả dụng, giá trị tồn kho theo giá vốn và danh sách lô cận hạn FEFO (FR-F03).',
-    requiresFinancialAccess: false
-  },
-  {
-    key: 'wastage',
-    label: 'Hao hụt & Hủy hàng',
-    description: 'Thống kê khối lượng và chi phí thiệt hại do hết hạn hoặc dập hỏng (FR-F04).',
-    requiresFinancialAccess: false
-  }
-];
+type ReportTab = 'revenue' | 'top-products' | 'inventory' | 'wastage';
 
 @Component({
   selector: 'app-reports',
   standalone: true,
-  imports: [CommonModule, RouterLink, AdminLayoutComponent],
+  imports: [CommonModule, RouterLink, AdminLayoutComponent, SkeletonLoaderComponent],
   templateUrl: './reports.component.html',
   styleUrls: ['./reports.component.css']
 })
-export class ReportsComponent implements OnInit, OnDestroy {
-  private routeSub?: Subscription;
-
-  canViewFinancialReports = computed(() =>
-    this.authService.hasRole('ADMIN', 'MANAGER')
-  );
-
-  visibleTabs = computed(() =>
-    REPORT_TABS.filter(
-      tab => !tab.requiresFinancialAccess || this.canViewFinancialReports()
-    )
-  );
-
-  activeTab = signal<ReportTabKey>('revenue');
-
-  activeTabMeta = computed(() => {
-    const current = this.activeTab();
-    return (
-      this.visibleTabs().find(tab => tab.key === current) ??
-      this.visibleTabs()[0] ??
-      REPORT_TABS[2]
+export class ReportsComponent implements OnInit {
+  canViewRevenue = computed(() => this.authService.hasRole('ADMIN', 'MANAGER'));
+  activeTab = signal<ReportTab>('revenue');
+  visibleTabs = computed(() => {
+    const tabs: { key: ReportTab; label: string }[] = [];
+    if (this.canViewRevenue()) {
+      tabs.push(
+        { key: 'revenue', label: 'Doanh thu' },
+        { key: 'top-products', label: 'Sản phẩm bán chạy' }
+      );
+    }
+    tabs.push(
+      { key: 'inventory', label: 'Tồn kho' },
+      { key: 'wastage', label: 'Hao hụt & hết hạn' }
     );
+    return tabs;
   });
 
-  pageTitle = computed(() => this.activeTabMeta().label);
+  fromDate = signal(this.daysAgo(29));
+  toDate = signal(this.today());
+  dateError = signal('');
+
+  revenue = signal<RevenueReport | null>(null);
+  topProducts = signal<ProductSalesSummary[]>([]);
+  inventory = signal<InventoryReport | null>(null);
+  wastage = signal<WastageReport | null>(null);
+
+  isLoadingRevenue = signal(false);
+  isLoadingTopProducts = signal(false);
+  isLoadingInventory = signal(false);
+  isLoadingWastage = signal(false);
+
+  revenueError = signal('');
+  topProductsError = signal('');
+  inventoryError = signal('');
+  wastageError = signal('');
 
   constructor(
     public authService: AuthService,
+    private reportService: ReportService,
     private route: ActivatedRoute,
     private router: Router
   ) {}
 
   ngOnInit(): void {
-    this.routeSub = this.route.queryParamMap.subscribe(params => {
-      const requested = params.get('tab') as ReportTabKey | null;
-      const allowedKeys = new Set(this.visibleTabs().map(t => t.key));
-      const fallback: ReportTabKey = this.canViewFinancialReports()
-        ? 'revenue'
-        : 'wastage';
-
-      if (requested && allowedKeys.has(requested)) {
-        this.activeTab.set(requested);
-        return;
-      }
-
-      this.activeTab.set(fallback);
-      if (requested !== fallback) {
-        void this.router.navigate([], {
-          relativeTo: this.route,
-          queryParams: { tab: fallback },
-          replaceUrl: true
-        });
-      }
+    this.route.queryParamMap.subscribe(params => {
+      const requestedTab = this.visibleTabs().find(tab => tab.key === params.get('tab'));
+      this.activeTab.set(requestedTab?.key ?? this.visibleTabs()[0].key);
     });
+    this.loadReports();
   }
 
-  ngOnDestroy(): void {
-    this.routeSub?.unsubscribe();
-  }
-
-  /** Chuyển tab báo cáo và đồng bộ query param `?tab=` trên URL */
-  selectTab(tabKey: ReportTabKey): void {
-    const allowedKeys = new Set(this.visibleTabs().map(t => t.key));
-    if (!allowedKeys.has(tabKey)) {
-      return;
-    }
-    this.activeTab.set(tabKey);
-    void this.router.navigate([], {
+  selectTab(tab: ReportTab): void {
+    if (!this.visibleTabs().some(visibleTab => visibleTab.key === tab)) return;
+    this.activeTab.set(tab);
+    this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { tab: tabKey },
+      queryParams: { tab },
       queryParamsHandling: 'merge'
     });
+  }
+
+  updateFromDate(event: Event): void {
+    const input = event.target;
+    if (input instanceof HTMLInputElement) this.fromDate.set(input.value);
+  }
+
+  updateToDate(event: Event): void {
+    const input = event.target;
+    if (input instanceof HTMLInputElement) this.toDate.set(input.value);
+  }
+
+  loadReports(): void {
+    if (this.fromDate() > this.toDate()) {
+      this.dateError.set('Ngày bắt đầu không được sau ngày kết thúc.');
+      return;
+    }
+
+    this.dateError.set('');
+    const filters = { from_date: this.fromDate(), to_date: this.toDate() };
+
+    if (this.canViewRevenue()) {
+      this.loadRevenue(filters);
+      this.loadTopProducts(filters);
+    }
+    this.loadInventory();
+    this.loadWastage(filters);
+  }
+
+  loadRevenue(filters: { from_date: string; to_date: string }): void {
+    this.isLoadingRevenue.set(true);
+    this.revenueError.set('');
+    this.reportService.getRevenue(filters).subscribe({
+      next: report => {
+        this.revenue.set(report);
+        this.isLoadingRevenue.set(false);
+      },
+      error: err => {
+        this.revenueError.set(this.extractError(err, 'Không thể tải báo cáo doanh thu.'));
+        this.isLoadingRevenue.set(false);
+      }
+    });
+  }
+
+  loadTopProducts(filters: { from_date: string; to_date: string }): void {
+    this.isLoadingTopProducts.set(true);
+    this.topProductsError.set('');
+    this.reportService.getTopProducts(filters).subscribe({
+      next: response => {
+        this.topProducts.set(response.items);
+        this.isLoadingTopProducts.set(false);
+      },
+      error: err => {
+        this.topProductsError.set(this.extractError(err, 'Không thể tải danh sách bán chạy.'));
+        this.isLoadingTopProducts.set(false);
+      }
+    });
+  }
+
+  loadInventory(): void {
+    this.isLoadingInventory.set(true);
+    this.inventoryError.set('');
+    this.reportService.getInventorySummary().subscribe({
+      next: report => {
+        this.inventory.set(report);
+        this.isLoadingInventory.set(false);
+      },
+      error: err => {
+        this.inventoryError.set(this.extractError(err, 'Không thể tải tổng hợp tồn kho.'));
+        this.isLoadingInventory.set(false);
+      }
+    });
+  }
+
+  loadWastage(filters: { from_date: string; to_date: string }): void {
+    this.isLoadingWastage.set(true);
+    this.wastageError.set('');
+    this.reportService.getWastage(filters).subscribe({
+      next: report => {
+        this.wastage.set(report);
+        this.isLoadingWastage.set(false);
+      },
+      error: err => {
+        this.wastageError.set(this.extractError(err, 'Không thể tải báo cáo hao hụt.'));
+        this.isLoadingWastage.set(false);
+      }
+    });
+  }
+
+  formatVnd(value: string | number | null | undefined): string {
+    const amount = Number(value ?? 0);
+    return Number.isFinite(amount) ? `${Math.round(amount).toLocaleString('vi-VN')} đ` : '—';
+  }
+
+  formatQuantity(value: string | number | null | undefined): string {
+    const quantity = Number(value ?? 0);
+    return Number.isFinite(quantity)
+      ? quantity.toLocaleString('vi-VN', { maximumFractionDigits: 3 })
+      : '—';
+  }
+
+  private extractError(error: HttpErrorResponse, fallback: string): string {
+    return error?.error?.message || error?.error?.detail || fallback;
+  }
+
+  private today(): string {
+    return this.toDateInputValue(new Date());
+  }
+
+  private daysAgo(days: number): string {
+    const date = new Date();
+    date.setDate(date.getDate() - days);
+    return this.toDateInputValue(date);
+  }
+
+  private toDateInputValue(date: Date): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   }
 }

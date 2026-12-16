@@ -115,6 +115,13 @@ export interface PosOrderCreatePayload {
   items: OrderItemCreatePayload[];
 }
 
+export interface OnlineOrderCreatePayload {
+  shipping_fee?: string;
+  shipping_address_snapshot?: string | null;
+  note?: string;
+  items: OrderItemCreatePayload[];
+}
+
 export interface OrderFilterParams {
   channel?: string;
   status?: string;
@@ -179,6 +186,25 @@ export class OrderService {
     return this.http.post<Order>(
       this.apiUrl,
       { ...payload, channel: payload.channel ?? 'POS', idempotency_key: idempotencyKey },
+      { headers }
+    );
+  }
+
+  createOnlineOrder(
+    payload: OnlineOrderCreatePayload,
+    idempotencyKey: string
+  ): Observable<Order> {
+    const headers = this.authService
+      .getAuthHeaders()
+      .set('Idempotency-Key', idempotencyKey);
+
+    return this.http.post<Order>(
+      this.apiUrl,
+      {
+        ...payload,
+        channel: 'ONLINE',
+        idempotency_key: idempotencyKey
+      },
       { headers }
     );
   }

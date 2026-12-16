@@ -127,11 +127,150 @@
     </section>
   </div>
 
-  <!-- Khối Đơn hàng của tôi (Honest UI) -->
+  <!-- Đơn hàng trực tuyến của khách hàng đang đăng nhập -->
   <section class="card-panel orders-card">
-    <h2 class="section-title">Đơn hàng của tôi</h2>
-    <p class="section-sub">
-      Lịch sử đơn đặt hàng trực tuyến của bạn sẽ hiển thị tại đây ngay khi dịch vụ Đặt hàng (Order Service) được kích hoạt ở giai đoạn tiếp theo.
-    </p>
+    <div class="orders-heading">
+      <div>
+        <h2 class="section-title">Đơn hàng của tôi</h2>
+        <p class="section-sub">Theo dõi đơn trực tuyến, xem chi tiết và hủy đơn đang chờ thanh toán.</p>
+      </div>
+      @if (canViewMyOrders()) {
+        <button type="button" class="refresh-orders-btn" (click)="loadMyOrders(currentOrdersPage())">
+          Làm mới
+        </button>
+      }
+    </div>
+
+    @if (!canViewMyOrders()) {
+      <p class="orders-state">Danh sách đơn cá nhân chỉ dành cho tài khoản khách hàng.</p>
+    } @else if (isLoadingOrders()) {
+      <p class="orders-state" aria-live="polite">Đang tải đơn hàng...</p>
+    } @else if (ordersError()) {
+      <div class="orders-error" role="alert">
+        <p>{{ ordersError() }}</p>
+        <button type="button" class="refresh-orders-btn" (click)="loadMyOrders(currentOrdersPage())">
+          Thử tải lại
+        </button>
+      </div>
+    } @else if (myOrders().length === 0) {
+      <div class="orders-state">
+        <p>Bạn chưa có đơn hàng trực tuyến nào.</p>
+        <a routerLink="/shop">Mở cửa hàng</a>
+      </div>
+    } @else {
+      <div class="customer-order-list">
+        @for (order of myOrders(); track order.id) {
+          <article class="customer-order-row">
+            <div class="customer-order-main">
+              <strong>{{ order.order_code }}</strong>
+              <span>{{ order.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+            </div>
+            <span class="customer-order-status">{{ formatStatusLabel(order.status) }}</span>
+            <strong class="customer-order-total">{{ formatVnd(order.total_amount) }}</strong>
+            <div class="customer-order-actions">
+              <button type="button" class="refresh-orders-btn" (click)="viewOrderDetails(order)">
+                Chi tiết
+              </button>
+              @if (order.status === 'PENDING_PAYMENT') {
+                <button type="button" class="cancel-order-btn" (click)="openCancelOrder(order)">
+                  Hủy đơn
+                </button>
+              }
+            </div>
+          </article>
+        }
+      </div>
+      <app-pagination
+        [currentPage]="currentOrdersPage()"
+        [totalPages]="totalOrdersPages()"
+        [totalItems]="totalOrders()"
+        [pageSize]="ordersPageSize()"
+        (pageChange)="loadMyOrders($event)"
+      ></app-pagination>
+    }
   </section>
 </app-storefront-layout>
+
+@if (selectedOrder(); as order) {
+  <div class="profile-modal-backdrop" (click)="closeOrderDetails()">
+    <section
+      class="profile-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="customer-order-detail-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="profile-modal-header">
+        <div>
+          <span>Chi tiết đơn trực tuyến</span>
+          <h2 id="customer-order-detail-title">{{ order.order_code }}</h2>
+        </div>
+        <button type="button" aria-label="Đóng chi tiết" (click)="closeOrderDetails()">×</button>
+      </header>
+      @if (isLoadingOrderDetail()) {
+        <p class="orders-state">Đang tải chi tiết...</p>
+      } @else if (orderDetailError()) {
+        <p class="orders-error" role="alert">{{ orderDetailError() }}</p>
+      } @else {
+        <div class="profile-order-meta">
+          <span>Ngày đặt</span><strong>{{ order.created_at | date: 'dd/MM/yyyy HH:mm' }}</strong>
+          <span>Trạng thái</span><strong>{{ formatStatusLabel(order.status) }}</strong>
+          <span>Thanh toán</span><strong>{{ order.payment_status }}</strong>
+          <span>Tổng tiền</span><strong>{{ formatVnd(order.total_amount) }}</strong>
+          @if (order.note) {
+            <span>Ghi chú nhận hàng</span><strong>{{ order.note }}</strong>
+          }
+        </div>
+        <h3 class="order-items-title">Sản phẩm</h3>
+        @if (order.items?.length) {
+          <div class="profile-order-items">
+            @for (item of order.items; track item.id) {
+              <div>
+                <span>{{ item.product_name_snapshot }} · {{ formatQuantity(item.quantity) }} {{ item.unit_snapshot }}</span>
+                <strong>{{ formatVnd(item.line_total) }}</strong>
+              </div>
+            }
+          </div>
+        } @else {
+          <p class="orders-state">Đơn hàng không có dòng sản phẩm để hiển thị.</p>
+        }
+      }
+    </section>
+  </div>
+}
+
+@if (cancelOrderTarget(); as order) {
+  <div class="profile-modal-backdrop" (click)="closeCancelOrder()">
+    <section
+      class="profile-modal cancel-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cancel-customer-order-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="profile-modal-header">
+        <div>
+          <span>Hủy đơn hàng</span>
+          <h2 id="cancel-customer-order-title">{{ order.order_code }}</h2>
+        </div>
+        <button type="button" aria-label="Đóng xác nhận" (click)="closeCancelOrder()">×</button>
+      </header>
+      <p class="section-sub">Chỉ đơn đang chờ thanh toán mới có thể hủy.</p>
+      <label for="customer-cancel-reason" class="field-label">Lý do hủy</label>
+      <textarea
+        id="customer-cancel-reason"
+        rows="3"
+        [(ngModel)]="cancelReason"
+        [disabled]="isCancellingOrder()"
+      ></textarea>
+      <div class="cancel-modal-actions">
+        <button type="button" class="refresh-orders-btn" [disabled]="isCancellingOrder()" (click)="closeCancelOrder()">
+          Quay lại
+        </button>
+        <button type="button" class="cancel-order-btn" [disabled]="isCancellingOrder()" (click)="submitCancelOrder()">
+          {{ isCancellingOrder() ? 'Đang hủy...' : 'Xác nhận hủy đơn' }}
+        </button>
+      </div>
+    </section>
+  </div>
+}

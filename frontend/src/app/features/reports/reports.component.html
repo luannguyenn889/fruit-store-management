@@ -1,26 +1,32 @@
-<!-- ==========================================================================
-     MODULE: features/reports/reports.component.html
-     NHIỆM VỤ: Khung giao diện Báo cáo & Phân tích quản trị (/reports) với thanh tab
-               phân quyền RBAC và trạng thái Honest UI sẵn sàng cho TV4 tích hợp dữ liệu.
-     ========================================================================== -->
-
-<app-admin-layout sectionTitle="Báo cáo & phân tích" [pageTitle]="pageTitle()">
-  <section class="reports-page">
-    <header class="reports-header-card">
+<app-admin-layout sectionTitle="Báo cáo & phân tích" pageTitle="Báo cáo quản trị">
+  <div class="reports-content">
+    <section class="reports-heading">
       <div>
-        <h1 class="reports-title">{{ activeTabMeta().label }}</h1>
-        <p class="reports-subtitle">{{ activeTabMeta().description }}</p>
+        <h1 class="page-title">Báo cáo hoạt động</h1>
+        <p class="page-subtitle">Số liệu tổng hợp từ Reporting Service.</p>
       </div>
-      <div class="reports-header-actions">
-        <a routerLink="/dashboard" class="secondary-action-btn">Về Tổng quan</a>
-      </div>
-    </header>
+      <button type="button" class="refresh-button" (click)="loadReports()">Làm mới</button>
+    </section>
 
-    <nav class="reports-tabs" aria-label="Nhóm báo cáo thống kê">
+    <section class="report-toolbar" aria-label="Khoảng thời gian báo cáo">
+      <div class="date-field">
+        <label for="report-from-date">Từ ngày</label>
+        <input id="report-from-date" type="date" [value]="fromDate()" (input)="updateFromDate($event)" />
+      </div>
+      <div class="date-field">
+        <label for="report-to-date">Đến ngày</label>
+        <input id="report-to-date" type="date" [value]="toDate()" (input)="updateToDate($event)" />
+      </div>
+      <button type="button" class="primary-button" (click)="loadReports()">Áp dụng</button>
+      @if (dateError()) {
+        <span class="date-error" role="alert">{{ dateError() }}</span>
+      }
+    </section>
+
+    <nav class="report-tabs" aria-label="Nhóm báo cáo">
       @for (tab of visibleTabs(); track tab.key) {
         <button
           type="button"
-          class="report-tab-btn"
           [class.active]="activeTab() === tab.key"
           (click)="selectTab(tab.key)"
         >
@@ -29,23 +35,192 @@
       }
     </nav>
 
-    <div class="reports-body-card">
-      <div class="empty-report-state">
-        <div class="empty-badge">Read-Model · Reporting Service (:8006)</div>
-        <h2 class="empty-title">
-          Khung báo cáo "{{ activeTabMeta().label }}" đã sẵn sàng kết nối API
-        </h2>
-        <p class="empty-desc">
-          Dữ liệu sẽ được tải trực tiếp từ API Gateway (<code>/api/v1/reports/*</code>) sau khi
-          hoàn tất đồng bộ Read-Model và kết nối <code>ReportService</code>.
-        </p>
-        <div class="role-hint">
-          Vai trò hiện tại: <strong>{{ authService.getPrimaryRoleLabel() }}</strong>
-          @if (!canViewFinancialReports()) {
-            <span> · Tài khoản Kho chỉ được xem báo cáo Tồn kho và Hao hụt (FR-H01).</span>
+    @if (activeTab() === 'revenue' && canViewRevenue()) {
+      <section class="report-section" aria-label="Báo cáo doanh thu">
+        <h2 class="section-title">Doanh thu</h2>
+        @if (isLoadingRevenue()) {
+          <app-skeleton-loader variant="kpi" [rows]="3"></app-skeleton-loader>
+        } @else if (revenueError()) {
+          <div class="state-card error-state" role="alert">
+            <p>{{ revenueError() }}</p>
+            <button type="button" class="refresh-button" (click)="loadReports()">Thử lại</button>
+          </div>
+        } @else if (revenue(); as report) {
+          <div class="metric-grid">
+            <article class="metric-card">
+              <span>Doanh thu thuần</span>
+              <strong>{{ formatVnd(report.net_revenue) }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Doanh thu trước giảm giá</span>
+              <strong>{{ formatVnd(report.gross_revenue) }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Tổng đơn hoàn tất</span>
+              <strong>{{ report.total_orders }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>POS / Trực tuyến</span>
+              <strong>{{ report.pos_orders }} / {{ report.online_orders }}</strong>
+            </article>
+          </div>
+          @if (report.daily.length) {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Ngày</th><th>Đơn</th><th>POS</th><th>Online</th><th>Doanh thu thuần</th></tr>
+                </thead>
+                <tbody>
+                  @for (day of report.daily; track day.report_date) {
+                    <tr>
+                      <td>{{ day.report_date | date: 'dd/MM/yyyy' }}</td>
+                      <td>{{ day.total_orders }}</td>
+                      <td>{{ day.pos_orders }}</td>
+                      <td>{{ day.online_orders }}</td>
+                      <td>{{ formatVnd(day.net_revenue) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="empty-note">Chưa có số liệu doanh thu trong khoảng thời gian này.</p>
           }
-        </div>
-      </div>
-    </div>
-  </section>
+        }
+      </section>
+    }
+
+    @if (activeTab() === 'top-products' && canViewRevenue()) {
+      <section class="report-section" aria-label="Sản phẩm bán chạy">
+        <h2 class="section-title">Sản phẩm bán chạy</h2>
+        @if (isLoadingTopProducts()) {
+          <app-skeleton-loader variant="table" [rows]="4" [columns]="4"></app-skeleton-loader>
+        } @else if (topProductsError()) {
+          <div class="state-card error-state" role="alert">
+            <p>{{ topProductsError() }}</p>
+            <button type="button" class="refresh-button" (click)="loadReports()">Thử lại</button>
+          </div>
+        } @else if (topProducts().length) {
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Sản phẩm</th><th>SKU</th><th>Số lượng bán</th><th>Doanh thu</th></tr>
+              </thead>
+              <tbody>
+                @for (product of topProducts(); track product.product_id) {
+                  <tr>
+                    <td>{{ product.product_name }}</td>
+                    <td>{{ product.product_sku }}</td>
+                    <td>{{ formatQuantity(product.quantity_sold) }} {{ product.unit }}</td>
+                    <td>{{ formatVnd(product.revenue) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <p class="empty-note">Chưa có sản phẩm bán ra trong khoảng thời gian này.</p>
+        }
+      </section>
+    }
+
+    @if (activeTab() === 'inventory') {
+      <section class="report-section" aria-label="Tổng hợp tồn kho">
+        <h2 class="section-title">Tồn kho</h2>
+        @if (isLoadingInventory()) {
+          <app-skeleton-loader variant="kpi" [rows]="3"></app-skeleton-loader>
+        } @else if (inventoryError()) {
+          <div class="state-card error-state" role="alert">
+            <p>{{ inventoryError() }}</p>
+            <button type="button" class="refresh-button" (click)="loadInventory()">Thử lại</button>
+          </div>
+        } @else if (inventory(); as report) {
+          <div class="metric-grid">
+            <article class="metric-card">
+              <span>Tồn hiện có</span>
+              <strong>{{ formatQuantity(report.total_remaining) }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Đang giữ</span>
+              <strong>{{ formatQuantity(report.total_reserved) }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Sắp hết hạn</span>
+              <strong>{{ formatQuantity(report.expiring_soon_qty) }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Giá trị tồn kho</span>
+              <strong>{{ formatVnd(report.inventory_value) }}</strong>
+            </article>
+          </div>
+          @if (report.items.length) {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Sản phẩm</th><th>Tồn</th><th>Đang giữ</th><th>Sắp hết hạn</th><th>Giá trị</th></tr>
+                </thead>
+                <tbody>
+                  @for (item of report.items; track item.product_id) {
+                    <tr>
+                      <td>{{ item.product_name }}</td>
+                      <td>{{ formatQuantity(item.total_remaining) }}</td>
+                      <td>{{ formatQuantity(item.total_reserved) }}</td>
+                      <td>{{ formatQuantity(item.expiring_soon_qty) }}</td>
+                      <td>{{ formatVnd(item.inventory_value) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="empty-note">Chưa có ảnh chụp tồn kho cho ngày {{ report.snapshot_date | date: 'dd/MM/yyyy' }}.</p>
+          }
+        }
+      </section>
+    }
+
+    @if (activeTab() === 'wastage') {
+      <section class="report-section" aria-label="Báo cáo hao hụt">
+        <h2 class="section-title">Hao hụt & hết hạn</h2>
+        @if (isLoadingWastage()) {
+          <app-skeleton-loader variant="table" [rows]="4" [columns]="4"></app-skeleton-loader>
+        } @else if (wastageError()) {
+          <div class="state-card error-state" role="alert">
+            <p>{{ wastageError() }}</p>
+            <button type="button" class="refresh-button" (click)="loadReports()">Thử lại</button>
+          </div>
+        } @else if (wastage(); as report) {
+          <div class="metric-grid single-metric">
+            <article class="metric-card">
+              <span>Tổng giá vốn hao hụt</span>
+              <strong>{{ formatVnd(report.total_loss_cost) }}</strong>
+            </article>
+          </div>
+          @if (report.items.length) {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Sản phẩm</th><th>Hết hạn</th><th>Hư hỏng</th><th>Giá vốn thiệt hại</th></tr>
+                </thead>
+                <tbody>
+                  @for (item of report.items; track item.product_id) {
+                    <tr>
+                      <td>{{ item.product_name }}</td>
+                      <td>{{ formatQuantity(item.expired_quantity) }} {{ item.unit }}</td>
+                      <td>{{ formatQuantity(item.damaged_quantity) }} {{ item.unit }}</td>
+                      <td>{{ formatVnd(item.total_loss_cost) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <p class="empty-note">Không có hao hụt trong khoảng thời gian này.</p>
+          }
+        }
+      </section>
+    }
+
+    <a routerLink="/dashboard" class="back-link">Quay lại Dashboard</a>
+  </div>
 </app-admin-layout>

@@ -344,6 +344,101 @@
   line-height: 1.5;
 }
 
+.revenue-chart {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+  min-height: 220px;
+  padding: 14px 4px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.revenue-chart-column {
+  display: flex;
+  min-width: 0;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.chart-value {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-bar-track {
+  display: flex;
+  width: min(100%, 42px);
+  height: 142px;
+  align-items: flex-end;
+  overflow: hidden;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--color-brand-50);
+}
+
+.chart-bar {
+  width: 100%;
+  min-height: 3px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--color-brand-700);
+}
+
+.chart-date {
+  padding-bottom: 8px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
+}
+
+.alert-row div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.alert-row strong {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alert-row span {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.alert-row b {
+  flex-shrink: 0;
+  color: var(--color-warning);
+  font-size: 12px;
+}
+
 .btn-disabled-muted,
 .action-tile.disabled {
   opacity: 0.42;
@@ -363,5 +458,13 @@
 @media (max-width: 600px) {
   .kpi-cards-grid {
     grid-template-columns: 1fr;
+  }
+
+  .revenue-chart {
+    gap: 4px;
+  }
+
+  .chart-value {
+    font-size: 8px;
   }
 }

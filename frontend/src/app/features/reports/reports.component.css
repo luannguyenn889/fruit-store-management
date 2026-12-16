@@ -1,135 +1,207 @@
-/* ==========================================================================
-   MODULE: features/reports/reports.component.css
-   NHIỆM VỤ: Định kiểu khung màn hình Báo cáo & Phân tích bằng 100% Design Tokens
-             White-first theo FRONTEND_DESIGN_RULES.md.
-   ========================================================================== */
-
-.reports-page {
+.reports-content {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
-.reports-header-card {
+.reports-heading,
+.report-toolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
-  padding: 20px 24px;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
 }
 
-.reports-title {
-  margin: 0 0 6px;
-  font-size: 22px;
-  font-weight: 700;
+.page-title {
+  margin: 0 0 4px;
   color: var(--color-text-primary);
+  font-size: 24px;
 }
 
-.reports-subtitle {
+.page-subtitle {
   margin: 0;
-  font-size: 14px;
   color: var(--color-text-secondary);
+  font-size: 13px;
 }
 
-.secondary-action-btn {
-  height: 38px;
-  padding: 0 16px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-brand-700);
-  background-color: var(--color-surface);
-  color: var(--color-brand-700);
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color var(--transition-fast);
-}
-
-.secondary-action-btn:hover {
-  background-color: var(--color-brand-100);
-}
-
-.reports-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.report-tab-btn {
-  height: 38px;
-  padding: 0 16px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background-color: var(--color-surface);
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast),
-    border-color var(--transition-fast);
-}
-
-.report-tab-btn:hover {
-  border-color: var(--color-brand-600);
-  color: var(--color-brand-700);
-}
-
-.report-tab-btn.active {
-  background-color: var(--color-brand-700);
-  border-color: var(--color-brand-700);
-  color: var(--color-surface);
-}
-
-.reports-body-card {
-  padding: 40px 24px;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
+.report-toolbar,
+.report-section {
+  padding: 18px;
+  border: 1px solid var(--color-border-light);
   border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
-.empty-report-state {
-  max-width: 620px;
-  margin: 0 auto;
-  text-align: center;
+.date-field {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
+  gap: 6px;
 }
 
-.empty-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background-color: var(--color-brand-100);
-  color: var(--color-brand-700);
+.date-field label {
+  color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 600;
 }
 
-.empty-title {
-  margin: 4px 0 0;
+.date-field input {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+}
+
+.primary-button,
+.refresh-button {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--color-brand-700);
+  border-radius: var(--radius-md);
+  color: var(--color-surface);
+  background: var(--color-brand-700);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.refresh-button {
+  color: var(--color-brand-700);
+  background: var(--color-surface);
+}
+
+.date-error,
+.error-state {
+  color: var(--color-danger);
+}
+
+.report-tabs {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.report-tabs button {
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--color-text-secondary);
+  background: transparent;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.report-tabs button.active {
+  border-bottom-color: var(--color-brand-700);
+  color: var(--color-brand-700);
+}
+
+.report-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.section-title {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 17px;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
+}
+
+.metric-card span {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.metric-card strong {
+  color: var(--color-text-primary);
   font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.single-metric {
+  grid-template-columns: minmax(0, 240px);
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+th,
+td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--color-border-light);
+  white-space: nowrap;
+}
+
+th {
+  color: var(--color-text-secondary);
+  font-size: 11px;
   font-weight: 700;
+}
+
+td {
   color: var(--color-text-primary);
 }
 
-.empty-desc {
+.state-card,
+.empty-note {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.6;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
   color: var(--color-text-secondary);
 }
 
-.role-hint {
-  margin-top: 6px;
-  font-size: 13px;
-  color: var(--color-text-muted);
+.state-card p {
+  margin: 0 0 10px;
+}
+
+.back-link {
+  align-self: flex-start;
+  color: var(--color-brand-700);
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .metric-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .single-metric {
+    grid-template-columns: 1fr;
+  }
 }

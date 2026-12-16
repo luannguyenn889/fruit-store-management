@@ -11,18 +11,27 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { AuthService, User } from '../../core/services/auth.service';
+import { Order, OrderService } from '../../core/services/order.service';
 import { ToastService } from '../../core/services/toast.service';
 import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/storefront-layout.component';
+import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
 
 @Component({
   selector: 'app-customer-profile',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, StorefrontLayoutComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    RouterLink,
+    StorefrontLayoutComponent,
+    PaginationComponent
+  ],
   templateUrl: './customer-profile.component.html',
   styleUrls: ['./customer-profile.component.css']
 })
 export class CustomerProfileComponent implements OnInit {
   currentUser = computed(() => this.authService.currentUser());
+  canViewMyOrders = computed(() => this.authService.hasRole('CUSTOMER'));
 
   profileFullName = '';
   profilePhone = '';
@@ -34,15 +43,34 @@ export class CustomerProfileComponent implements OnInit {
   showPasswords = false;
   isSavingPassword = signal(false);
 
+  myOrders = signal<Order[]>([]);
+  totalOrders = signal(0);
+  currentOrdersPage = signal(1);
+  ordersPageSize = signal(10);
+  totalOrdersPages = signal(1);
+  isLoadingOrders = signal(false);
+  ordersError = signal('');
+
+  selectedOrder = signal<Order | null>(null);
+  isLoadingOrderDetail = signal(false);
+  orderDetailError = signal('');
+  cancelOrderTarget = signal<Order | null>(null);
+  cancelReason = 'Khách hàng hủy đơn từ trang tài khoản.';
+  isCancellingOrder = signal(false);
+
   constructor(
     public authService: AuthService,
-    private toastService: ToastService
+    private toastService: ToastService,
+    private orderService: OrderService
   ) {}
 
   ngOnInit(): void {
     const cached = this.currentUser();
     if (cached) {
       this.syncProfileForm(cached);
+    }
+    if (this.canViewMyOrders()) {
+      this.loadMyOrders();
     }
 
     // Đồng bộ lại thông tin mới nhất từ backend sau khi tải trang / F5
@@ -54,6 +82,116 @@ export class CustomerProfileComponent implements OnInit {
         }
       });
     }
+  }
+
+  loadMyOrders(page = 1): void {
+    if (!this.canViewMyOrders()) return;
+    this.isLoadingOrders.set(true);
+    this.ordersError.set('');
+    this.currentOrdersPage.set(page);
+    this.orderService.getOrders({
+      channel: 'ONLINE',
+      page,
+      limit: this.ordersPageSize()
+    }).subscribe({
+      next: response => {
+        this.myOrders.set(response.items);
+        this.totalOrders.set(response.total);
+        this.totalOrdersPages.set(Math.max(1, response.pages));
+        this.isLoadingOrders.set(false);
+      },
+      error: err => {
+        this.ordersError.set(
+          err.error?.message || err.error?.detail || 'Không thể tải đơn hàng của bạn.'
+        );
+        this.isLoadingOrders.set(false);
+      }
+    });
+  }
+
+  viewOrderDetails(order: Order): void {
+    this.selectedOrder.set(order);
+    this.orderDetailError.set('');
+    this.isLoadingOrderDetail.set(true);
+    this.orderService.getOrderById(order.id).subscribe({
+      next: detail => {
+        this.selectedOrder.set(detail);
+        this.isLoadingOrderDetail.set(false);
+      },
+      error: err => {
+        this.orderDetailError.set(
+          err.error?.message || err.error?.detail || 'Không thể tải chi tiết đơn hàng.'
+        );
+        this.isLoadingOrderDetail.set(false);
+      }
+    });
+  }
+
+  closeOrderDetails(): void {
+    this.selectedOrder.set(null);
+    this.orderDetailError.set('');
+  }
+
+  openCancelOrder(order: Order): void {
+    if (order.status !== 'PENDING_PAYMENT') return;
+    this.cancelReason = 'Khách hàng hủy đơn từ trang tài khoản.';
+    this.cancelOrderTarget.set(order);
+  }
+
+  closeCancelOrder(): void {
+    if (this.isCancellingOrder()) return;
+    this.cancelOrderTarget.set(null);
+  }
+
+  submitCancelOrder(): void {
+    const order = this.cancelOrderTarget();
+    const reason = this.cancelReason.trim();
+    if (!order || order.status !== 'PENDING_PAYMENT' || this.isCancellingOrder()) return;
+    if (!reason) {
+      this.toastService.warning('Vui lòng nhập lý do hủy đơn.');
+      return;
+    }
+
+    this.isCancellingOrder.set(true);
+    this.orderService.cancelOrder(order.id, { reason }).subscribe({
+      next: () => {
+        this.isCancellingOrder.set(false);
+        this.cancelOrderTarget.set(null);
+        this.toastService.success(`Đã gửi yêu cầu hủy đơn ${order.order_code}.`);
+        this.loadMyOrders(this.currentOrdersPage());
+      },
+      error: err => {
+        this.isCancellingOrder.set(false);
+        this.toastService.error(
+          err.error?.message || err.error?.detail || 'Không thể hủy đơn hàng.'
+        );
+      }
+    });
+  }
+
+  formatStatusLabel(status: string): string {
+    switch (status) {
+      case 'PENDING_PAYMENT': return 'Chờ thanh toán';
+      case 'PAID': return 'Đã thanh toán';
+      case 'PROCESSING': return 'Đang xử lý';
+      case 'SHIPPING': return 'Đang giao';
+      case 'COMPLETED': return 'Hoàn thành';
+      case 'CANCELLED': return 'Đã hủy';
+      case 'EXPIRED': return 'Hết hạn';
+      default: return status;
+    }
+  }
+
+  formatVnd(value: string | number): string {
+    const amount = Number(value);
+    return Number.isFinite(amount) ? `${Math.round(amount).toLocaleString('vi-VN')} đ` : '—';
+  }
+
+  formatQuantity(value: string | number): string {
+    const quantity = Number(value);
+    return Number.isFinite(quantity)
+      ? quantity.toLocaleString('vi-VN', { maximumFractionDigits: 3 })
+      : '—';
   }
 
   private syncProfileForm(user: User): void {

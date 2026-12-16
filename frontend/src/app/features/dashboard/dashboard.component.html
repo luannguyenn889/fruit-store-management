@@ -84,25 +84,35 @@
         }
       </div>
 
-      <!-- Card 3: Doanh thu & Đơn hàng (Chờ Order & Reporting Service) -->
-      <div class="kpi-card kpi-muted-card">
-        <div class="kpi-header">
-          <span class="kpi-title">DOANH THU & ĐƠN HÀNG</span>
-          <div class="kpi-icon-pill green-pill" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="2" y="6" width="20" height="12" rx="2"/>
-              <circle cx="12" cy="12" r="2"/>
-            </svg>
+      @if (canViewBusinessReports()) {
+        <div class="kpi-card">
+          <div class="kpi-header">
+            <span class="kpi-title">DOANH THU HÔM NAY</span>
+            <div class="kpi-icon-pill green-pill" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="6" width="20" height="12" rx="2"/>
+                <circle cx="12" cy="12" r="2"/>
+              </svg>
+            </div>
           </div>
+          @if (isLoadingReports()) {
+            <app-skeleton-loader variant="kpi"></app-skeleton-loader>
+          } @else if (reportsError()) {
+            <div class="kpi-big-value">—</div>
+            <div class="kpi-sub-text">Không tải được dữ liệu</div>
+          } @else if (dashboardReport(); as report) {
+            <div class="kpi-big-value">{{ formatVnd(report.today_revenue) }}</div>
+            <div class="kpi-sub-text">{{ report.new_orders }} đơn mới</div>
+          } @else {
+            <div class="kpi-big-value">—</div>
+            <div class="kpi-sub-text">Chưa có dữ liệu báo cáo</div>
+          }
         </div>
-        <div class="kpi-big-value">—</div>
-        <div class="kpi-sub-text">Chưa có dữ liệu (chờ Order & Reporting Service)</div>
-      </div>
+      }
 
-      <!-- Card 4: Hạn dùng & FEFO (Chờ Inventory Service) -->
-      <div class="kpi-card kpi-muted-card">
+      <div class="kpi-card">
         <div class="kpi-header">
-          <span class="kpi-title">HẠN DÙNG & LÔ FEFO</span>
+          <span class="kpi-title">CẢNH BÁO TỒN KHO</span>
           <div class="kpi-icon-pill amber-pill" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"/>
@@ -110,8 +120,23 @@
             </svg>
           </div>
         </div>
-        <div class="kpi-big-value">—</div>
-        <div class="kpi-sub-text">Chưa có dữ liệu (chờ Inventory Service)</div>
+        @if (isLoadingReports()) {
+          <app-skeleton-loader variant="kpi"></app-skeleton-loader>
+        } @else if (reportsError()) {
+          <div class="kpi-big-value">—</div>
+          <div class="kpi-sub-text">Không tải được dữ liệu</div>
+        } @else if (canViewBusinessReports() && dashboardReport(); as report) {
+          <div class="kpi-big-value">{{ report.expiring_lots.length }}</div>
+          <div class="kpi-sub-text">
+            {{ report.low_stock_alerts.length }} mặt hàng tồn thấp · lô sắp hết hạn
+          </div>
+        } @else if (!canViewBusinessReports() && inventoryReport(); as report) {
+          <div class="kpi-big-value">{{ formatQty(report.expiring_soon_qty) }}</div>
+          <div class="kpi-sub-text">Số lượng sắp hết hạn ({{ report.snapshot_date | date: 'dd/MM/yyyy' }})</div>
+        } @else {
+          <div class="kpi-big-value">—</div>
+          <div class="kpi-sub-text">Chưa có dữ liệu báo cáo</div>
+        }
       </div>
     </section>
 
@@ -120,17 +145,49 @@
       <div class="content-card">
         <div class="card-header-flex">
           <div>
-            <h2 class="section-title">Doanh thu theo khung giờ</h2>
-            <p class="section-subtitle">Dữ liệu tổng hợp từ Order Service & Reporting Service</p>
+            <h2 class="section-title">Doanh thu 7 ngày gần nhất</h2>
+            <p class="section-subtitle">Doanh thu thuần được tổng hợp theo từng ngày</p>
           </div>
         </div>
 
-        <div class="empty-state-panel">
-          <p class="empty-state-title">Chưa có dữ liệu doanh thu để hiển thị</p>
-          <p class="empty-state-desc">
-            Biểu đồ doanh thu và sản lượng bán ra sẽ tự động cập nhật khi hệ thống kết nối Order Service (:8004) và Reporting Service (:8006).
-          </p>
-        </div>
+        @if (!canViewBusinessReports()) {
+          <div class="empty-state-panel">
+            <p class="empty-state-title">Báo cáo doanh thu không khả dụng</p>
+            <p class="empty-state-desc">Vai trò hiện tại chỉ được xem báo cáo tồn kho và hao hụt.</p>
+          </div>
+        } @else if (isLoadingReports()) {
+          <app-skeleton-loader variant="list" [rows]="5"></app-skeleton-loader>
+        } @else if (reportsError()) {
+          <div class="empty-state-panel compact" role="alert">
+            <p class="empty-state-title">Chưa tải được báo cáo</p>
+            <p class="empty-state-desc">{{ reportsError() }}</p>
+            <button type="button" class="secondary-action-btn" (click)="loadReportSummary()">Thử lại</button>
+          </div>
+        } @else if (dashboardReport(); as report) {
+          @if (report.revenue_last_7_days.length) {
+            <div class="revenue-chart" role="img" aria-label="Biểu đồ doanh thu thuần trong 7 ngày gần nhất">
+              @for (day of report.revenue_last_7_days; track day.report_date) {
+                <div class="revenue-chart-column">
+                  <span class="chart-value">{{ formatVnd(day.net_revenue) }}</span>
+                  <div class="chart-bar-track">
+                    <div class="chart-bar" [style.height.%]="revenueBarHeight(day.net_revenue)"></div>
+                  </div>
+                  <span class="chart-date">{{ formatReportDate(day.report_date) }}</span>
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="empty-state-panel">
+              <p class="empty-state-title">Chưa có dữ liệu doanh thu</p>
+              <p class="empty-state-desc">Báo cáo 7 ngày sẽ hiển thị khi có giao dịch được tổng hợp.</p>
+            </div>
+          }
+        } @else {
+          <div class="empty-state-panel">
+            <p class="empty-state-title">Chưa có dữ liệu doanh thu</p>
+            <button type="button" class="secondary-action-btn" (click)="loadReportSummary()">Thử tải lại</button>
+          </div>
+        }
       </div>
 
       <div class="content-card">
@@ -186,17 +243,59 @@
       <div class="content-card">
         <div class="card-header-flex">
           <div>
-            <h2 class="section-title">Đơn hàng gần nhất</h2>
-            <p class="section-subtitle">Hiển thị giao dịch phát sinh từ quầy POS và Online</p>
+            <h2 class="section-title">Lô hàng sắp hết hạn</h2>
+            <p class="section-subtitle">Cảnh báo từ dữ liệu tồn kho được tổng hợp</p>
           </div>
+          <a routerLink="/reports" [queryParams]="{ tab: 'inventory' }" class="view-all-link">Báo cáo</a>
         </div>
 
-        <div class="empty-state-panel">
-          <p class="empty-state-title">Chưa có đơn hàng nào được ghi nhận</p>
-          <p class="empty-state-desc">
-            Danh sách đơn hàng gần nhất sẽ hiển thị tại đây sau khi triển khai Order Service (:8004) và màn hình POS.
-          </p>
-        </div>
+        @if (isLoadingReports()) {
+          <app-skeleton-loader variant="list" [rows]="3"></app-skeleton-loader>
+        } @else if (reportsError()) {
+          <div class="empty-state-panel compact" role="alert">
+            <p class="empty-state-title">Chưa tải được cảnh báo tồn kho</p>
+            <p class="empty-state-desc">{{ reportsError() }}</p>
+          </div>
+        } @else if (canViewBusinessReports() && dashboardReport(); as report) {
+          @if (report.expiring_lots.length) {
+            <div class="alert-list">
+              @for (lot of report.expiring_lots; track lot.lot_id) {
+                <div class="alert-row">
+                  <div>
+                    <strong>{{ lot.product_name }}</strong>
+                    <span>{{ lot.lot_code }} · HSD {{ lot.expiry_date | date: 'dd/MM/yyyy' }}</span>
+                  </div>
+                  <b>{{ formatQty(lot.remaining_quantity) }} {{ formatUnitLabel(lot.unit) }}</b>
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="empty-state-panel compact">
+              <p class="empty-state-title">Không có lô sắp hết hạn</p>
+            </div>
+          }
+        } @else if (!canViewBusinessReports() && inventoryReport(); as report) {
+          @if (report.items.length) {
+            <div class="alert-list">
+              @for (item of report.items; track item.product_id) {
+                @if (isPositiveQuantity(item.expiring_soon_qty)) {
+                  <div class="alert-row">
+                    <div><strong>{{ item.product_name }}</strong><span>Số lượng cận hạn</span></div>
+                    <b>{{ formatQty(item.expiring_soon_qty) }}</b>
+                  </div>
+                }
+              }
+            </div>
+          } @else {
+            <div class="empty-state-panel compact">
+              <p class="empty-state-title">Chưa có dữ liệu tồn kho</p>
+            </div>
+          }
+        } @else {
+          <div class="empty-state-panel compact">
+            <p class="empty-state-title">Chưa có dữ liệu tồn kho</p>
+          </div>
+        }
       </div>
 
       <div class="content-card">
@@ -206,7 +305,7 @@
         </div>
 
         <div class="quick-tiles-grid">
-          <button type="button" class="action-tile disabled" disabled title="Chức năng đang phát triển">
+          <button type="button" class="action-tile" routerLink="/reports">
             <div class="tile-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="2" y="3" width="20" height="14" rx="2"/>
@@ -246,7 +345,7 @@
                 <line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
             </div>
-            <span class="tile-label">Xuất báo cáo</span>
+            <span class="tile-label">Xem báo cáo</span>
           </button>
         </div>
       </div>
