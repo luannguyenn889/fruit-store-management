@@ -73,7 +73,7 @@
     </div>
   </section>
 
-  @if (cart().length && !activeOrder()) {
+  @if (cart().length && !activeOrder() && !isStickyBarDismissed()) {
     <aside class="sticky-cart-summary" aria-label="Tóm tắt giỏ hàng">
       <button type="button" class="sticky-cart-open" (click)="openCartDrawer($event)">
         <span class="sticky-cart-count">{{ cartItemCount() }}</span>
@@ -82,9 +82,20 @@
           <small>{{ formatVnd(cartSubtotal()) }}</small>
         </span>
       </button>
-      <button type="button" class="checkout-button sticky-checkout" (click)="goToCheckout()">
-        Thanh toán ngay
-      </button>
+      <div class="sticky-cart-actions">
+        <button type="button" class="checkout-button sticky-checkout" (click)="goToCheckout()">
+          Thanh toán ngay
+        </button>
+        <button
+          type="button"
+          class="sticky-cart-dismiss"
+          aria-label="Đóng thanh tóm tắt giỏ hàng"
+          title="Đóng (có thể mở lại từ biểu tượng giỏ hàng trên menu)"
+          (click)="dismissStickyBar()"
+        >
+          ×
+        </button>
+      </div>
     </aside>
   }
 
@@ -373,63 +384,83 @@
     } @else if (cart().length === 0) {
       <div class="cart-empty-state">
         <p>Giỏ hàng đang trống.</p>
-        <span>Chọn trái cây và thêm vào giỏ để bắt đầu đặt hàng.</span>
+        <span>Chọn trái cây tươi ngon và thêm vào giỏ để bắt đầu đặt hàng.</span>
+        <button type="button" class="btn-return-shop" (click)="backToCatalog()">
+          Khám phá sản phẩm
+        </button>
       </div>
     } @else {
-      <form class="cart-form" (ngSubmit)="checkout()">
-        <div class="cart-lines">
-          @for (line of cart(); track line.product.id) {
-            <div class="cart-line">
-              <div class="cart-product">
-                <strong>{{ line.product.name }}</strong>
-                <span>{{ formatVnd(line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
-              </div>
-              <label class="quantity-field">
-                <span>Số lượng ({{ formatUnitLabel(line.product.unit) }})</span>
-                <div class="quantity-stepper">
-                  <button
-                    type="button"
-                    [attr.aria-label]="'Giảm ' + line.product.name"
-                    (click)="adjustCartQuantity(line.product.id, -1)"
-                  >−</button>
-                <input
-                  type="number"
-                  [min]="line.product.unit === 'kg' ? '0.001' : '1'"
-                  [step]="quantityStep(line.product.unit)"
-                  [value]="line.quantity"
-                  [attr.aria-label]="'Số lượng ' + line.product.name"
-                  (change)="updateCartQuantity(line.product.id, $event)"
-                />
-                  <button
-                    type="button"
-                    [attr.aria-label]="'Tăng ' + line.product.name"
-                    (click)="adjustCartQuantity(line.product.id, 1)"
-                  >+</button>
-                </div>
-                @if (line.product.unit === 'kg') {
-                  <div class="quantity-presets" aria-label="Chọn nhanh khối lượng">
-                    <button type="button" [class.active]="line.quantity === 0.5" (click)="setCartQuantity(line.product.id, 0.5)">0,5 kg</button>
-                    <button type="button" [class.active]="line.quantity === 1" (click)="setCartQuantity(line.product.id, 1)">1 kg</button>
-                    <button type="button" [class.active]="line.quantity === 2" (click)="setCartQuantity(line.product.id, 2)">2 kg</button>
+      <form class="cart-form checkout-grid" (ngSubmit)="checkout()">
+        <div class="cart-items-panel">
+          <div class="cart-panel-header">
+            <h3>Sản phẩm đã chọn ({{ cartItemCount() }})</h3>
+            <button type="button" class="clear-cart-btn" (click)="clearCart()">
+              Xóa tất cả
+            </button>
+          </div>
+          <div class="cart-lines">
+            @for (line of cart(); track line.product.id) {
+              <div class="cart-line">
+                <div class="cart-product-wrap">
+                  @if (getProductImageUrl(line.product); as thumbUrl) {
+                    <img [src]="thumbUrl" [alt]="line.product.name" class="cart-thumb" (error)="markImageFailed(line.product.id)" />
+                  } @else {
+                    <div class="cart-thumb-fallback" aria-hidden="true">🍏</div>
+                  }
+                  <div class="cart-product">
+                    <strong>{{ line.product.name }}</strong>
+                    <span>{{ formatVnd(line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
                   </div>
-                }
-              </label>
-              <strong class="line-total">
-                {{ formatVnd(lineTotal(line.product.price, line.quantity)) }}
-              </strong>
-              <button
-                type="button"
-                class="remove-cart-item"
-                [attr.aria-label]="'Xóa ' + line.product.name + ' khỏi giỏ'"
-                (click)="removeFromCart(line.product.id)"
-              >
-                Xóa
-              </button>
-            </div>
-          }
+                </div>
+                <label class="quantity-field">
+                  <span>Số lượng ({{ formatUnitLabel(line.product.unit) }})</span>
+                  <div class="quantity-stepper">
+                    <button
+                      type="button"
+                      [attr.aria-label]="'Giảm ' + line.product.name"
+                      (click)="adjustCartQuantity(line.product.id, -1)"
+                    >−</button>
+                    <input
+                      type="number"
+                      [min]="line.product.unit === 'kg' ? '0.001' : '1'"
+                      [step]="quantityStep(line.product.unit)"
+                      [value]="line.quantity"
+                      [attr.aria-label]="'Số lượng ' + line.product.name"
+                      (change)="updateCartQuantity(line.product.id, $event)"
+                    />
+                    <button
+                      type="button"
+                      [attr.aria-label]="'Tăng ' + line.product.name"
+                      (click)="adjustCartQuantity(line.product.id, 1)"
+                    >+</button>
+                  </div>
+                  @if (line.product.unit === 'kg') {
+                    <div class="quantity-presets" aria-label="Chọn nhanh khối lượng">
+                      <button type="button" [class.active]="line.quantity === 0.5" (click)="setCartQuantity(line.product.id, 0.5)">0,5 kg</button>
+                      <button type="button" [class.active]="line.quantity === 1" (click)="setCartQuantity(line.product.id, 1)">1 kg</button>
+                      <button type="button" [class.active]="line.quantity === 2" (click)="setCartQuantity(line.product.id, 2)">2 kg</button>
+                    </div>
+                  }
+                </label>
+                <strong class="line-total">
+                  {{ formatVnd(lineTotal(line.product.price, line.quantity)) }}
+                </strong>
+                <button
+                  type="button"
+                  class="remove-cart-item"
+                  [attr.aria-label]="'Xóa ' + line.product.name + ' khỏi giỏ'"
+                  (click)="removeFromCart(line.product.id)"
+                >
+                  Xóa
+                </button>
+              </div>
+            }
+          </div>
         </div>
 
-        <div class="checkout-options">
+        <aside class="checkout-summary-panel" aria-label="Tóm tắt thanh toán">
+          <h3>Thông tin đặt hàng</h3>
+
           <div class="pickup-choice">
             <span class="option-label">Hình thức nhận hàng</span>
             <div class="pickup-location-card">
@@ -438,6 +469,7 @@
               <span>Giờ mở cửa: 08:00–20:00 hằng ngày</span>
             </div>
           </div>
+
           <label class="payment-method-field" for="shop-payment-method">
             <span class="option-label">Phương thức thanh toán</span>
             <select id="shop-payment-method" name="paymentMethod" [ngModel]="paymentMethod()" (ngModelChange)="selectPaymentMethod($event)">
@@ -446,28 +478,40 @@
               <option value="MOMO_MOCK">MoMo (mô phỏng)</option>
             </select>
           </label>
-        </div>
 
-        <div class="checkout-total">
-          <span>Tạm tính (giá backend xác nhận khi tạo đơn)</span>
-          <strong>{{ formatVnd(cartSubtotal()) }}</strong>
-        </div>
+          <div class="summary-rows">
+            <div>
+              <span>Số mặt hàng</span>
+              <strong>{{ cartItemCount() }} món</strong>
+            </div>
+            <div>
+              <span>Nhận tại cửa hàng</span>
+              <strong>Miễn phí</strong>
+            </div>
+          </div>
 
-        @if (checkoutError()) {
-          <p class="checkout-error" role="alert">{{ checkoutError() }}</p>
-        }
-        @if (!isLoggedIn()) {
-          <p class="login-required">
-            Đăng nhập bằng tài khoản khách hàng để hoàn tất đơn.
-            <a routerLink="/login">Đăng nhập</a>
-          </p>
-        } @else if (!isCustomer()) {
-          <p class="login-required">Checkout trực tuyến chỉ dành cho tài khoản khách hàng.</p>
-        }
+          <div class="checkout-total">
+            <span>Tạm tính (giá backend xác nhận)</span>
+            <strong>{{ formatVnd(cartSubtotal()) }}</strong>
+          </div>
 
-        <button type="submit" class="checkout-button" [disabled]="!isCheckoutEnabled()">
-          {{ isSubmittingCheckout() ? 'Đang tạo đơn...' : 'Đặt hàng & thanh toán' }}
-        </button>
+          @if (checkoutError()) {
+            <p class="checkout-error" role="alert">{{ checkoutError() }}</p>
+          }
+          @if (!isLoggedIn()) {
+            <p class="login-required">
+              Đăng nhập bằng tài khoản khách hàng để hoàn tất đơn.
+              <a routerLink="/login">Đăng nhập</a>
+            </p>
+          } @else if (!isCustomer()) {
+            <p class="login-required">Checkout trực tuyến chỉ dành cho tài khoản khách hàng.</p>
+          }
+
+          <button type="submit" class="checkout-button" [disabled]="!isCheckoutEnabled()">
+            {{ isSubmittingCheckout() ? 'Đang tạo đơn...' : 'Đặt hàng & thanh toán' }}
+          </button>
+          <p class="summary-hold-note">Tồn kho sẽ được giữ trong 15 phút ngay sau khi bấm đặt hàng.</p>
+        </aside>
       </form>
     }
   </section>

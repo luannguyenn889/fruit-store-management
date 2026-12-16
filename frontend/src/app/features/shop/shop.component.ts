@@ -6,7 +6,7 @@
  *           - Hỗ trợ giỏ hàng theo đơn vị, tạo đơn ONLINE, khởi tạo thanh toán và đếm ngược TTL 15 phút.
  */
 
-import { Component, DestroyRef, ElementRef, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
@@ -23,6 +23,7 @@ import { Order, OrderService } from '../../core/services/order.service';
 import { Payment, PaymentMethod, PaymentService } from '../../core/services/payment.service';
 import { InventoryService } from '../../core/services/inventory.service';
 import { ToastService } from '../../core/services/toast.service';
+import { ShopCartBadgeService } from '../../core/services/shop-cart-badge.service';
 import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/storefront-layout.component';
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
@@ -85,6 +86,7 @@ export class ShopComponent implements OnInit {
   paymentError = signal('');
   isCartDrawerOpen = signal(false);
   isSimulatingPayment = signal(false);
+  isStickyBarDismissed = signal(false);
   shopView = signal<'catalog' | 'checkout'>('catalog');
 
   private catalogService = inject(CatalogService);
@@ -96,6 +98,7 @@ export class ShopComponent implements OnInit {
   private orderService = inject(OrderService);
   private paymentService = inject(PaymentService);
   private toastService = inject(ToastService);
+  private cartBadgeService = inject(ShopCartBadgeService);
   private hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private countdownHandle: ReturnType<typeof setInterval> | null = null;
   private paymentIdempotencyKey = '';
@@ -103,6 +106,13 @@ export class ShopComponent implements OnInit {
   private cartDrawerTrigger: HTMLElement | null = null;
   private readonly cartStorageKey = 'fruitstore_shop_cart_v1';
   private readonly orderStorageKey = 'fruitstore_shop_active_order_v1';
+
+  constructor() {
+    effect(() => {
+      this.cartBadgeService.setItemCount(this.cart().length);
+      this.cartBadgeService.setActiveOrderCode(this.activeOrder()?.order_code ?? null);
+    });
+  }
 
   ngOnInit(): void {
     this.destroyRef.onDestroy(() => {
@@ -113,6 +123,9 @@ export class ShopComponent implements OnInit {
     this.restoreActiveOrder();
     this.loadPublicStock();
     this.loadCategories();
+    this.cartBadgeService.openCheckout$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.goToCheckout());
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(params => {
@@ -120,6 +133,9 @@ export class ShopComponent implements OnInit {
         if (q) {
           this.searchQuery = q;
           this.selectedCategoryId.set('');
+        }
+        if (params['view'] === 'checkout') {
+          this.shopView.set('checkout');
         }
 
         this.loadProducts(1);
@@ -151,7 +167,18 @@ export class ShopComponent implements OnInit {
       return [...items, { product, quantity: 1 }];
     });
     this.persistCart();
+    this.isStickyBarDismissed.set(false);
     this.toastService.success(`${product.name} đã được thêm vào giỏ hàng.`);
+  }
+
+  dismissStickyBar(): void {
+    this.isStickyBarDismissed.set(true);
+  }
+
+  clearCart(): void {
+    this.cart.set([]);
+    this.persistCart();
+    this.toastService.info('Đã xóa toàn bộ sản phẩm trong giỏ hàng.');
   }
 
   updateCartQuantity(productId: string, event: Event): void {
