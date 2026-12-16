@@ -13,6 +13,7 @@
       <p class="hero-subtitle">
         Tra cứu nhanh thông tin nguồn gốc, quy cách đóng gói, điều kiện bảo quản và giá bán niêm yết minh bạch.
       </p>
+      <a class="cart-jump-link" href="#shop-cart">Giỏ hàng ({{ cartItemCount() }} mặt hàng)</a>
     </div>
 
     <form (ngSubmit)="applySearch()" class="hero-search-form">
@@ -133,6 +134,14 @@
               >
                 Xem chi tiết
               </button>
+              <button
+                type="button"
+                class="btn-add-to-cart"
+                [disabled]="!!activeOrder()"
+                (click)="addToCart(p)"
+              >
+                Thêm giỏ
+              </button>
             </div>
           </article>
         }
@@ -147,6 +156,172 @@
           (pageChange)="loadProducts($event)"
         ></app-pagination>
       </div>
+    }
+  </section>
+
+  <section id="shop-cart" class="cart-checkout-section">
+    <div class="cart-heading">
+      <div>
+        <h2 class="section-title">Giỏ hàng & thanh toán</h2>
+        <p class="cart-subtitle">Đơn hàng được giữ trong 15 phút sau khi tạo.</p>
+      </div>
+      @if (cart().length) {
+        <span class="cart-count">{{ cart().length }} mặt hàng</span>
+      }
+    </div>
+
+    @if (activeOrder(); as order) {
+      <div class="active-order-panel" aria-live="polite">
+        <div class="active-order-heading">
+          <div>
+            <span class="order-code-label">Đơn hàng</span>
+            <h3>{{ order.order_code }}</h3>
+          </div>
+          <span class="order-status">{{ order.status }}</span>
+        </div>
+
+        @if (order.status === 'PENDING_PAYMENT') {
+          @if (countdownExpired()) {
+            <div class="checkout-notice expired-notice" role="status">
+              Đã hết thời gian chờ thanh toán. Hệ thống đang cập nhật trạng thái đơn.
+            </div>
+          } @else {
+            <div class="checkout-notice">
+              Hoàn tất thanh toán trong <strong>{{ formatCountdown() }}</strong>.
+            </div>
+          }
+
+          @if (paymentError()) {
+            <p class="checkout-error" role="alert">{{ paymentError() }}</p>
+            @if (!countdownExpired()) {
+              <button
+                type="button"
+                class="btn-add-to-cart"
+                [disabled]="isCreatingPayment()"
+                (click)="retryPayment()"
+              >
+                {{ isCreatingPayment() ? 'Đang thử lại...' : 'Thử khởi tạo thanh toán lại' }}
+              </button>
+            }
+          }
+
+          @if (activePayment(); as payment) {
+            <div class="payment-instructions">
+              @if (payment.qr_url) {
+                <img [src]="payment.qr_url" alt="Mã QR thanh toán cho đơn hàng" class="payment-qr" />
+              }
+              @if (payment.qr_content) {
+                <p>Nội dung thanh toán</p>
+                <code>{{ payment.qr_content }}</code>
+              }
+              <p>
+                Phương thức: {{ payment.method }} · Trạng thái giao dịch: {{ payment.status }}
+              </p>
+              <p class="payment-hint">
+                Trạng thái đơn sẽ được xác nhận từ hệ thống thanh toán. Không chuyển khoản nếu chưa thấy hướng dẫn QR hợp lệ.
+              </p>
+            </div>
+          } @else if (isCreatingPayment()) {
+            <p class="cart-subtitle">Đang khởi tạo giao dịch thanh toán...</p>
+          }
+          <button
+            type="button"
+            class="refresh-order-button"
+            [disabled]="isRefreshingOrder()"
+            (click)="refreshOrderStatus()"
+          >
+            {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
+          </button>
+        } @else {
+          <p class="checkout-notice">Trạng thái hiện tại: {{ order.status }}.</p>
+          <button type="button" class="refresh-order-button" (click)="startNewOrder()">
+            Tiếp tục mua sắm
+          </button>
+        }
+
+        @if (checkoutError()) {
+          <p class="checkout-error" role="alert">{{ checkoutError() }}</p>
+        }
+      </div>
+    } @else if (cart().length === 0) {
+      <div class="cart-empty-state">
+        <p>Giỏ hàng đang trống.</p>
+        <span>Chọn trái cây và thêm vào giỏ để bắt đầu đặt hàng.</span>
+      </div>
+    } @else {
+      <form class="cart-form" (ngSubmit)="checkout()">
+        <div class="cart-lines">
+          @for (line of cart(); track line.product.id) {
+            <div class="cart-line">
+              <div class="cart-product">
+                <strong>{{ line.product.name }}</strong>
+                <span>{{ formatVnd(line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
+              </div>
+              <label class="quantity-field">
+                <span>Số lượng ({{ formatUnitLabel(line.product.unit) }})</span>
+                <input
+                  type="number"
+                  [min]="line.product.unit === 'kg' ? '0.001' : '1'"
+                  [step]="quantityStep(line.product.unit)"
+                  [value]="line.quantity"
+                  [attr.aria-label]="'Số lượng ' + line.product.name"
+                  (change)="updateCartQuantity(line.product.id, $event)"
+                />
+              </label>
+              <strong class="line-total">
+                {{ formatVnd(lineTotal(line.product.price, line.quantity)) }}
+              </strong>
+              <button
+                type="button"
+                class="remove-cart-item"
+                [attr.aria-label]="'Xóa ' + line.product.name + ' khỏi giỏ'"
+                (click)="removeFromCart(line.product.id)"
+              >
+                Xóa
+              </button>
+            </div>
+          }
+        </div>
+
+        <div class="checkout-options">
+          <div class="pickup-choice">
+            <span class="option-label">Hình thức nhận hàng</span>
+            <label>
+              <input type="radio" name="fulfillment" checked />
+              Nhận tại cửa hàng — {{ pickupLocation }}
+            </label>
+          </div>
+          <label class="payment-method-field" for="shop-payment-method">
+            <span class="option-label">Phương thức thanh toán</span>
+            <select id="shop-payment-method" name="paymentMethod" [ngModel]="paymentMethod()" (ngModelChange)="selectPaymentMethod($event)">
+              <option value="BANK_QR">Chuyển khoản VietQR</option>
+              <option value="VNPAY_MOCK">VNPay (mô phỏng)</option>
+              <option value="MOMO_MOCK">MoMo (mô phỏng)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="checkout-total">
+          <span>Tạm tính (giá backend xác nhận khi tạo đơn)</span>
+          <strong>{{ formatVnd(cartSubtotal()) }}</strong>
+        </div>
+
+        @if (checkoutError()) {
+          <p class="checkout-error" role="alert">{{ checkoutError() }}</p>
+        }
+        @if (!isLoggedIn()) {
+          <p class="login-required">
+            Đăng nhập bằng tài khoản khách hàng để hoàn tất đơn.
+            <a routerLink="/login">Đăng nhập</a>
+          </p>
+        } @else if (!isCustomer()) {
+          <p class="login-required">Checkout trực tuyến chỉ dành cho tài khoản khách hàng.</p>
+        }
+
+        <button type="submit" class="checkout-button" [disabled]="!isCheckoutEnabled()">
+          {{ isSubmittingCheckout() ? 'Đang tạo đơn...' : 'Đặt hàng & thanh toán' }}
+        </button>
+      </form>
     }
   </section>
 </app-storefront-layout>
@@ -213,12 +388,17 @@
           </p>
         </div>
 
-        <div class="upcoming-notice">
-          Tính năng Giỏ hàng và Đặt hàng trực tuyến đang được hoàn thiện ở giai đoạn tiếp theo.
-        </div>
       </div>
 
       <div class="modal-footer">
+        <button
+          type="button"
+          class="btn-add-to-cart"
+          [disabled]="!!activeOrder()"
+          (click)="addToCart(prod); closeProductDetail()"
+        >
+          Thêm vào giỏ
+        </button>
         <button type="button" class="btn-close-modal" (click)="closeProductDetail()">Đóng</button>
       </div>
     </div>
