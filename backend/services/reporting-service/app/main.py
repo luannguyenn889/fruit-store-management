@@ -19,6 +19,7 @@ from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.reports import router as reports_router
 from app.api.v1.sync import router as sync_router
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
@@ -150,3 +151,4 @@ async def gateway_health_check(session: AsyncSession = Depends(get_db)) -> dict:
 
 
 app.include_router(sync_router, prefix=settings.API_V1_STR)
+app.include_router(reports_router, prefix=settings.API_V1_STR)
