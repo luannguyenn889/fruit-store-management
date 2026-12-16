@@ -85,6 +85,7 @@ export class ShopComponent implements OnInit {
   paymentError = signal('');
   isCartDrawerOpen = signal(false);
   isSimulatingPayment = signal(false);
+  shopView = signal<'catalog' | 'checkout'>('catalog');
 
   private catalogService = inject(CatalogService);
   private inventoryService = inject(InventoryService);
@@ -222,6 +223,7 @@ export class ShopComponent implements OnInit {
     this.checkoutError.set('');
     this.countdownExpired.set(false);
     this.clearCountdown();
+    this.shopView.set('catalog');
   }
 
   lineTotal(price: string, quantity: number): number {
@@ -301,10 +303,14 @@ export class ShopComponent implements OnInit {
 
   goToCheckout(): void {
     this.isCartDrawerOpen.set(false);
-    this.hostElement.nativeElement.querySelector('#shop-cart')
-      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    this.hostElement.nativeElement.querySelector<HTMLElement>('#shop-cart .checkout-button')
-      ?.focus({ preventScroll: true });
+    this.shopView.set('checkout');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    this.focusAfterRender('#shop-cart .checkout-button');
+  }
+
+  backToCatalog(): void {
+    this.shopView.set('catalog');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   checkout(): void {
@@ -729,6 +735,7 @@ export class ShopComponent implements OnInit {
       this.paymentIdempotencyKey = `pay-${order.id}`;
       this.startCountdown(order);
       this.refreshOrderStatus();
+      this.shopView.set('checkout');
     } catch {
       this.clearPersistedOrder();
       this.toastService.warning('Không thể khôi phục trạng thái đơn hàng đã lưu.');

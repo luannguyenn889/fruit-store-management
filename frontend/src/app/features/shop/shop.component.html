@@ -5,6 +5,7 @@
      ========================================================================== -->
 
 <app-storefront-layout>
+  @if (shopView() === 'catalog') {
   <!-- Banner đầu trang đơn giản, sạch sẽ, không dùng gradient -->
   <section class="shop-hero">
     <div class="hero-copy">
@@ -13,7 +14,13 @@
       <p class="hero-subtitle">
         Tra cứu nhanh thông tin nguồn gốc, quy cách đóng gói, điều kiện bảo quản và giá bán niêm yết minh bạch.
       </p>
-      <a class="cart-jump-link" href="#shop-cart">Giỏ hàng ({{ cartItemCount() }} mặt hàng)</a>
+      <button type="button" class="cart-jump-link" (click)="goToCheckout()">
+        @if (activeOrder(); as order) {
+          Đơn hàng đang chờ ({{ order.order_code }})
+        } @else {
+          Giỏ hàng ({{ cartItemCount() }} mặt hàng)
+        }
+      </button>
     </div>
 
     <form (ngSubmit)="applySearch()" class="hero-search-form">
@@ -246,8 +253,13 @@
       </div>
     }
   </section>
-
+  } @else {
   <section id="shop-cart" class="cart-checkout-section">
+    <div class="checkout-topbar">
+      <button type="button" class="btn-back-catalog" (click)="backToCatalog()">
+        ← Tiếp tục chọn trái cây
+      </button>
+    </div>
     <div class="cart-heading">
       <div>
         <h2 class="section-title">Giỏ hàng & thanh toán</h2>
@@ -459,6 +471,7 @@
       </form>
     }
   </section>
+  }
 </app-storefront-layout>
 
 <!-- Modal Chi tiết Sản phẩm -->

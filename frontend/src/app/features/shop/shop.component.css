@@ -568,10 +568,43 @@
 
 .cart-jump-link {
   display: inline-flex;
+  align-items: center;
   margin-top: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--color-brand-700);
   font-size: 13px;
   font-weight: 700;
+  cursor: pointer;
+}
+
+.cart-jump-link:hover {
+  text-decoration: underline;
+}
+
+.checkout-topbar {
+  margin-bottom: 14px;
+}
+
+.btn-back-catalog {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-back-catalog:hover {
+  border-color: var(--color-brand-600);
+  color: var(--color-brand-700);
 }
 
 .btn-add-to-cart {

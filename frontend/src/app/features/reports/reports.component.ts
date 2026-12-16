@@ -1,3 +1,9 @@
+/**
+ * Module: features/reports/reports.component.ts
+ * Nhiệm vụ: Màn hình Báo cáo & Phân tích quản trị (`/reports`), hiển thị doanh thu,
+ *           top sản phẩm bán chạy, tồn kho và hao hụt theo RBAC (`ADMIN`, `MANAGER`, `WAREHOUSE`).
+ */
+
 import { Component, ElementRef, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
@@ -208,6 +214,19 @@ export class ReportsComponent implements OnInit {
   formatVnd(value: string | number | null | undefined): string {
     const amount = Number(value ?? 0);
     return Number.isFinite(amount) ? `${Math.round(amount).toLocaleString('vi-VN')} đ` : '—';
+  }
+
+  /** Định dạng số tiền rút gọn trên cột biểu đồ (`3,1 tr`, `450k`) */
+  formatCompactVnd(value: string | number | null | undefined): string {
+    const amount = Number(value ?? 0);
+    if (!Number.isFinite(amount)) return '—';
+    if (Math.abs(amount) >= 1_000_000) {
+      return `${(amount / 1_000_000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} tr`;
+    }
+    if (Math.abs(amount) >= 1_000) {
+      return `${Math.round(amount / 1_000).toLocaleString('vi-VN')}k`;
+    }
+    return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
   }
 
   formatQuantity(value: string | number | null | undefined): string {

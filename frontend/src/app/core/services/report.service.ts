@@ -1,3 +1,9 @@
+/**
+ * Module: core/services/report.service.ts
+ * Nhiệm vụ: Dịch vụ HTTP giao tiếp với Reporting Service (`:8006`) thông qua API Gateway
+ *           (`/api/v1/reports/*`), cung cấp dữ liệu Dashboard, Doanh thu, Top SP, Tồn kho & Hao hụt.
+ */
+
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
