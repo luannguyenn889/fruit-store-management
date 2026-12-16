@@ -104,11 +104,17 @@ export class ShopComponent implements OnInit {
   private paymentIdempotencyKey = '';
   private productModalTrigger: HTMLElement | null = null;
   private cartDrawerTrigger: HTMLElement | null = null;
-  private readonly cartStorageKey = 'fruitstore_shop_cart_v1';
+  private readonly cartStorageKeyPrefix = 'fruitstore_shop_cart_v1';
   private readonly orderStorageKey = 'fruitstore_shop_active_order_v1';
+  private activeCartOwnerId: string | null | undefined = undefined;
 
   constructor() {
     effect(() => {
+      const userId = this.authService.currentUser()?.id ?? null;
+      if (this.activeCartOwnerId !== userId) {
+        this.handleCartOwnerChange(this.activeCartOwnerId, userId);
+        this.activeCartOwnerId = userId;
+      }
       this.cartBadgeService.setItemCount(this.cart().length);
       this.cartBadgeService.setActiveOrderCode(this.activeOrder()?.order_code ?? null);
     });
@@ -119,7 +125,6 @@ export class ShopComponent implements OnInit {
       this.chatContext.clearActiveProduct();
       this.clearCountdown();
     });
-    this.restoreCart();
     this.restoreActiveOrder();
     this.loadPublicStock();
     this.loadCategories();
@@ -703,13 +708,51 @@ export class ShopComponent implements OnInit {
     }
   }
 
-  private restoreCart(): void {
+  private getCartStorageKey(userId: string | null): string {
+    return `${this.cartStorageKeyPrefix}_${userId ?? 'guest'}`;
+  }
+
+  private handleCartOwnerChange(
+    previousUserId: string | null | undefined,
+    nextUserId: string | null
+  ): void {
+    sessionStorage.removeItem(this.cartStorageKeyPrefix);
+    const guestKey = this.getCartStorageKey(null);
+
+    if (previousUserId === null && nextUserId !== null) {
+      const userCart = this.readCartFromStorage(this.getCartStorageKey(nextUserId));
+      const guestCart = this.readCartFromStorage(guestKey);
+      if (userCart.length === 0 && guestCart.length > 0 && this.authService.hasRole('CUSTOMER')) {
+        this.cart.set(guestCart);
+        sessionStorage.removeItem(guestKey);
+        this.persistCartForUser(nextUserId);
+      } else {
+        this.cart.set(userCart);
+      }
+      this.restoreActiveOrder();
+      return;
+    }
+
+    if (previousUserId !== undefined && previousUserId !== nextUserId) {
+      this.activeOrder.set(null);
+      this.activePayment.set(null);
+      this.clearCountdown();
+      this.isCartDrawerOpen.set(false);
+    }
+
+    this.cart.set(this.readCartFromStorage(this.getCartStorageKey(nextUserId)));
+    if (nextUserId) {
+      this.restoreActiveOrder();
+    }
+  }
+
+  private readCartFromStorage(storageKey: string): Array<{ product: Product; quantity: number }> {
     try {
-      const saved = sessionStorage.getItem(this.cartStorageKey);
-      if (!saved) return;
+      const saved = sessionStorage.getItem(storageKey);
+      if (!saved) return [];
       const parsed: unknown = JSON.parse(saved);
       if (!Array.isArray(parsed)) throw new Error('Dữ liệu giỏ hàng không hợp lệ.');
-      const restored = parsed.filter((line): line is { product: Product; quantity: number } =>
+      return parsed.filter((line): line is { product: Product; quantity: number } =>
         !!line &&
         typeof line === 'object' &&
         'product' in line &&
@@ -719,16 +762,21 @@ export class ShopComponent implements OnInit {
         Number.isFinite(line.quantity) &&
         line.quantity > 0
       );
-      this.cart.set(restored);
     } catch {
-      sessionStorage.removeItem(this.cartStorageKey);
+      sessionStorage.removeItem(storageKey);
       this.toastService.warning('Không thể khôi phục giỏ hàng đã lưu. Bạn có thể chọn lại sản phẩm.');
+      return [];
     }
   }
 
   private persistCart(): void {
+    const userId = this.authService.currentUser()?.id ?? null;
+    this.persistCartForUser(userId);
+  }
+
+  private persistCartForUser(userId: string | null): void {
     try {
-      sessionStorage.setItem(this.cartStorageKey, JSON.stringify(this.cart()));
+      sessionStorage.setItem(this.getCartStorageKey(userId), JSON.stringify(this.cart()));
     } catch {
       this.toastService.warning('Không thể lưu giỏ hàng trong phiên trình duyệt này.');
     }
