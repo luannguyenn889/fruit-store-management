@@ -453,15 +453,22 @@
           </div>
 
           @if (payment.method === 'BANK_QR') {
-            <img
-              [src]="getQrImageUrl(payment, order)"
-              [alt]="'Mã VietQR thanh toán đơn ' + order.order_code"
-              class="qr-image"
-            />
-            <p class="qr-hint">
-              Quét mã bằng ứng dụng ngân hàng (nội dung chuyển khoản: <strong>{{ order.order_code }}</strong>).
-              Hệ thống tự động kiểm tra trạng thái mỗi 2.5 giây.
-            </p>
+            @if (paymentSecondsLeft() === 0) {
+              <p class="qr-countdown" role="status">Đã hết thời gian giữ hàng. Đang kiểm tra giao dịch.</p>
+            } @else {
+              @if (paymentCountdown(); as countdown) {
+                <p class="qr-countdown">Còn <strong role="timer">{{ countdown }}</strong> giữ hàng</p>
+              }
+              <img
+                [src]="getQrImageUrl(payment, order)"
+                [alt]="'Mã VietQR thanh toán đơn ' + order.order_code"
+                class="qr-image"
+              />
+              <p class="qr-hint">
+                Quét mã bằng ứng dụng ngân hàng (nội dung chuyển khoản: <strong>{{ order.order_code }}</strong>).
+                Hệ thống tự động kiểm tra trạng thái mỗi 2.5 giây.
+              </p>
+            }
           } @else {
             <div class="mock-gateway-box">
               <p>Đang chờ phản hồi từ cổng {{ formatMethodLabel(payment.method) }}.</p>

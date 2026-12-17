@@ -166,8 +166,15 @@ class OrderService:
             order.status_history or [],
             key=lambda h: h.changed_at,
         )
+        payment_deadline = None
+        if order.status == "PENDING_PAYMENT":
+            created_at = order.created_at
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            payment_deadline = created_at + timedelta(minutes=settings.ORDER_PAYMENT_TTL_MINUTES)
         return OrderDetailResponse(
             **summary.model_dump(),
+            payment_deadline_at=payment_deadline,
             items=[OrderItemResponse.model_validate(i) for i in (order.items or [])],
             status_history=[
                 OrderStatusHistoryResponse.model_validate(h) for h in history

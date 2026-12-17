@@ -89,6 +89,7 @@ export interface Order {
   created_by_staff_id?: string | null;
   created_at: string;
   updated_at: string;
+  payment_deadline_at?: string | null;
   items?: OrderItem[];
   status_history?: OrderStatusHistory[];
 }

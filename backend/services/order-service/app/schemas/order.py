@@ -342,6 +342,7 @@ class OrderSummaryResponse(BaseModel):
 class OrderDetailResponse(OrderSummaryResponse):
     """Thông tin chi tiết đầy đủ một đơn hàng kèm dòng hàng snapshot và lịch sử trạng thái."""
 
+    payment_deadline_at: Optional[datetime] = None
     items: List[OrderItemResponse] = Field(default_factory=list)
     status_history: List[OrderStatusHistoryResponse] = Field(default_factory=list)
 

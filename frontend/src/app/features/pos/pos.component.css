@@ -648,6 +648,13 @@
   background-color: #ffffff;
 }
 
+.qr-countdown {
+  margin: 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .qr-hint {
   font-size: 13px;
   color: var(--color-text-secondary);

@@ -112,6 +112,15 @@ export class PosComponent implements OnInit, OnDestroy {
   activeOrder = signal<Order | null>(null);
   activePayment = signal<Payment | null>(null);
   isSimulatingCallback = signal(false);
+  private countdownTimer: ReturnType<typeof setInterval> | null = null;
+  readonly paymentSecondsLeft = signal<number | null>(null);
+  readonly paymentCountdown = computed(() => {
+    const seconds = this.paymentSecondsLeft();
+    if (seconds === null) return null;
+    const minutes = String(Math.floor(seconds / 60)).padStart(2, '0');
+    return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+  });
+
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
   private pollingSub: Subscription | null = null;
   private handledPaymentIds = new Set<string>();
@@ -462,6 +471,16 @@ export class PosComponent implements OnInit, OnDestroy {
 
   private startPollingPayment(paymentId: string, order: Order): void {
     this.stopPolling();
+    const deadline = Date.parse(order.payment_deadline_at ?? '');
+    const updateCountdown = () => {
+      this.paymentSecondsLeft.set(
+        Number.isFinite(deadline) ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null
+      );
+    };
+    updateCountdown();
+    if ((this.paymentSecondsLeft() ?? 0) > 0) {
+      this.countdownTimer = setInterval(updateCountdown, 1000);
+    }
     this.pollingTimer = setInterval(() => {
       if (this.handledPaymentIds.has(paymentId) || this.isSimulatingCallback()) {
         return;
@@ -491,6 +510,10 @@ export class PosComponent implements OnInit, OnDestroy {
   }
 
   private stopPolling(): void {
+    if (this.countdownTimer !== null) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = null;
+    }
     if (this.pollingTimer) {
       clearInterval(this.pollingTimer);
       this.pollingTimer = null;
