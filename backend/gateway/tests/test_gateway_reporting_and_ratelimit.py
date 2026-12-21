@@ -50,6 +50,48 @@ async def test_gateway_health_includes_reporting_service() -> None:
 
 
 @pytest.mark.asyncio
+async def test_gateway_inventory_public_stock_is_public() -> None:
+    """Kiểm tra `GET /api/v1/inventory/stock/public` công khai (BUG-01), còn route kho khác vẫn cần JWT."""
+    captured: Dict[str, Any] = {}
+
+    class FakeOkClient:
+        async def request(self, **kwargs: Any) -> SimpleNamespace:
+            captured.update(kwargs)
+            return SimpleNamespace(
+                status_code=200,
+                content=b'{"products":[]}',
+                headers={"content-type": "application/json"},
+            )
+
+    gw_main.app.state.http_client = FakeOkClient()
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=gw_main.app), base_url="http://test"
+        ) as client:
+            ok_resp = await client.get(
+                "/api/v1/inventory/stock/public",
+                headers={"X-Request-ID": "req-gw-inv-pub-01"},
+            )
+            assert ok_resp.status_code == 200
+            assert ok_resp.headers.get("X-Request-ID") == "req-gw-inv-pub-01"
+            assert (
+                captured["url"]
+                == f"{settings.INVENTORY_SERVICE_URL}/api/v1/inventory/stock/public"
+            )
+            assert captured["headers"]["X-Internal-Key"] == settings.INTERNAL_API_KEY
+
+            private_resp = await client.get("/api/v1/inventory/stock/summary")
+            assert private_resp.status_code == 401
+            assert private_resp.json()["code"] == "UNAUTHORIZED"
+
+            write_resp = await client.post("/api/v1/inventory/stock/public", json={})
+            assert write_resp.status_code == 401
+            assert write_resp.json()["code"] == "UNAUTHORIZED"
+    finally:
+        gw_main.app.state.http_client = None
+
+
+@pytest.mark.asyncio
 async def test_gateway_reporting_health_is_public_and_forwards_internal_key() -> None:
     """Kiểm tra `GET /api/v1/reports/health` công khai và gắn `X-Internal-Key` + `X-Request-ID`."""
     captured: Dict[str, Any] = {}
