@@ -55,6 +55,7 @@
           <div class="chat-header-actions">
             @if (isLoggedIn()) {
               <button
+                #historyToggleBtn
                 type="button"
                 class="icon-btn"
                 [class.active-btn]="showHistory()"
@@ -72,7 +73,7 @@
 
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn expand-toggle-btn"
               [title]="isExpanded() ? 'Thu gọn khung chat' : 'Mở rộng khung chat'"
               [attr.aria-label]="isExpanded() ? 'Thu gọn khung chat' : 'Mở rộng khung chat'"
               [attr.aria-pressed]="isExpanded()"
@@ -152,24 +153,37 @@
             </div>
           }
 
+          <div class="sr-only" aria-live="polite" aria-atomic="true">
+            {{ liveAnnouncement() }}
+          </div>
+
           <div class="messages-wrap">
             <div
               class="chat-messages"
               #messagesContainer
               role="log"
-              aria-live="polite"
               aria-relevant="additions"
+              [attr.aria-busy]="isSending()"
               (scroll)="onMessagesScroll()"
             >
               @for (msg of messages(); track msg.id) {
                 <div class="msg-row" [class.user]="msg.role === 'user'">
                   @if (msg.role === 'assistant') {
-                    <div class="bot-avatar" [class.error-avatar]="msg.isError" aria-hidden="true">
+                    <div
+                      class="bot-avatar"
+                      [class.error-avatar]="msg.isError"
+                      [class.stopped-avatar]="msg.isStopped"
+                      aria-hidden="true"
+                    >
                       @if (msg.isError) {
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
                           <circle cx="12" cy="12" r="9" />
                           <line x1="12" y1="8" x2="12" y2="12" />
                           <line x1="12" y1="16" x2="12.01" y2="16" />
+                        </svg>
+                      } @else if (msg.isStopped) {
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
+                          <rect x="7" y="7" width="10" height="10" rx="2" />
                         </svg>
                       } @else {
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
@@ -183,6 +197,7 @@
                     <div
                       class="msg-bubble"
                       [class.error-bubble]="msg.isError"
+                      [class.stopped-bubble]="msg.isStopped"
                       [attr.role]="msg.isError ? 'alert' : null"
                     >
                       @if (msg.imagePreview) {
@@ -302,20 +317,32 @@
                         }
                       </div>
 
-                      @if (msg.isError && msg.retryPrompt) {
-                        <div class="error-recovery-box">
+                      @if ((msg.isError || msg.isStopped) && msg.retryPrompt) {
+                        <div class="error-recovery-box" [class.stopped-recovery-box]="msg.isStopped">
                           @if (msg.recoveryHint) {
-                            <p class="error-recovery-hint">{{ msg.recoveryHint }}</p>
+                            <p class="error-recovery-hint" [class.stopped-recovery-hint]="msg.isStopped">
+                              {{ msg.recoveryHint }}
+                            </p>
                           }
                           <div class="error-actions">
-                            <button type="button" class="retry-btn" (click)="retryErrorMessage(msg)">
+                            <button
+                              type="button"
+                              class="retry-btn"
+                              [class.stopped-retry-btn]="msg.isStopped"
+                              (click)="retryErrorMessage(msg)"
+                            >
                               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13" aria-hidden="true">
                                 <polyline points="23 4 23 10 17 10" />
                                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
                               </svg>
                               Thử lại
                             </button>
-                            <button type="button" class="retry-secondary-btn" (click)="resetConversation()">
+                            <button
+                              type="button"
+                              class="retry-secondary-btn"
+                              [class.stopped-secondary-btn]="msg.isStopped"
+                              (click)="resetConversation()"
+                            >
                               Phiên mới
                             </button>
                           </div>
@@ -333,13 +360,27 @@
 
                     @if (msg.recommendedProducts && msg.recommendedProducts.length > 0) {
                       <div class="product-cards-strip">
-                        @for (prod of msg.recommendedProducts; track prod.id) {
+                        @for (prod of getVisibleProducts(msg); track prod.id) {
                           <app-chat-product-card
                             [product]="prod"
                             [imageUrl]="resolveProductImage(prod.image_url)"
                             [actionLabel]="productActionLabel()"
                             (selectProduct)="openProduct($event)"
                           ></app-chat-product-card>
+                        }
+                        @if (msg.recommendedProducts.length > 2) {
+                          <button
+                            type="button"
+                            class="show-more-products-btn"
+                            [attr.aria-expanded]="isProductsExpanded(msg.id)"
+                            (click)="toggleProductsExpanded(msg.id)"
+                          >
+                            {{
+                              isProductsExpanded(msg.id)
+                                ? 'Thu gọn danh sách'
+                                : 'Xem thêm ' + (msg.recommendedProducts.length - 2) + ' sản phẩm'
+                            }}
+                          </button>
                         }
                       </div>
                     }
@@ -425,7 +466,7 @@
                 type="button"
                 class="scroll-bottom-btn"
                 aria-label="Cuộn xuống tin nhắn mới nhất"
-                (click)="scrollToBottom(true)"
+                (click)="scrollToBottom(true, true)"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14" aria-hidden="true">
                   <polyline points="6 9 12 15 18 9" />
@@ -498,7 +539,6 @@
                 class="chat-input"
                 [value]="inputText()"
                 placeholder="Hỏi giá, tồn kho hoặc dán ảnh trái cây..."
-                [disabled]="isSending()"
                 (input)="onInputChanged($event)"
                 (keydown)="onComposerKeydown($event)"
                 (paste)="onComposerPaste($event)"

@@ -5,8 +5,11 @@
  */
 
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
+  ViewChild,
   input,
   output,
   signal
@@ -24,7 +27,7 @@ import { SkeletonLoaderComponent } from '../skeleton-loader/skeleton-loader.comp
     <div class="history-drawer" role="region" aria-label="Lịch sử các cuộc trò chuyện">
       <div class="history-header">
         <span>Cuộc trò chuyện gần đây</span>
-        <button type="button" class="history-close" (click)="closeDrawer.emit()">
+        <button #backBtn type="button" class="history-close" (click)="closeDrawer.emit()">
           Quay lại
         </button>
       </div>
@@ -238,7 +241,9 @@ import { SkeletonLoaderComponent } from '../skeleton-loader/skeleton-loader.comp
     `
   ]
 })
-export class ChatHistoryDrawerComponent {
+export class ChatHistoryDrawerComponent implements AfterViewInit {
+  @ViewChild('backBtn') backBtn?: ElementRef<HTMLButtonElement>;
+
   readonly sessions = input.required<ChatSessionItem[]>();
   readonly activeSessionId = input<string | null>(null);
   readonly isLoading = input<boolean>(false);
@@ -248,6 +253,18 @@ export class ChatHistoryDrawerComponent {
   readonly deleteSession = output<ChatSessionItem>();
 
   readonly confirmingId = signal<string | null>(null);
+
+  ngAfterViewInit(): void {
+    setTimeout(() => this.backBtn?.nativeElement.focus(), 20);
+  }
+
+  cancelConfirmIfOpen(): boolean {
+    if (this.confirmingId()) {
+      this.confirmingId.set(null);
+      return true;
+    }
+    return false;
+  }
 
   formatTimestamp(iso: string): string {
     const dt = new Date(iso);

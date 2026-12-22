@@ -49,6 +49,7 @@ interface UiChatMessage {
   copied?: boolean;
   feedback?: 'up' | 'down' | null;
   isError?: boolean;
+  isStopped?: boolean;
   errorCode?: string | null;
   recoveryHint?: string | null;
   retryPrompt?: string;
@@ -116,6 +117,8 @@ export class ChatWidgetComponent implements OnDestroy {
   @ViewChild('chatInputEl') chatInputEl?: ElementRef<HTMLTextAreaElement>;
   @ViewChild('visionFileInput') visionFileInput?: ElementRef<HTMLInputElement>;
   @ViewChild('chatFabBtn') chatFabBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('historyToggleBtn') historyToggleBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild(ChatHistoryDrawerComponent) historyDrawer?: ChatHistoryDrawerComponent;
 
   private readonly chatbotService = inject(ChatbotService);
   private readonly chatContext = inject(ChatContextService);
@@ -134,6 +137,8 @@ export class ChatWidgetComponent implements OnDestroy {
   readonly isDraggingFile = signal(false);
   readonly isNearBottom = signal(true);
   readonly hasNewBelow = signal(false);
+  readonly liveAnnouncement = signal('');
+  readonly expandedProductMsgIds = signal<Set<string>>(new Set());
 
   readonly sessionId = signal<string | null>(null);
   readonly guestToken = signal<string | null>(null);
@@ -338,6 +343,7 @@ export class ChatWidgetComponent implements OnDestroy {
       timestamp: this.nowLabel(options?.createdAt),
       feedback: options?.feedback ?? null,
       isError: options?.isError,
+      isStopped: false,
       errorCode: options?.errorCode ?? null,
       recoveryHint: options?.recoveryHint ?? null,
       retryPrompt: options?.retryPrompt,
@@ -463,8 +469,40 @@ export class ChatWidgetComponent implements OnDestroy {
     }
   }
 
+  getVisibleProducts(msg: UiChatMessage): RecommendedProduct[] {
+    const list = msg.recommendedProducts ?? [];
+    if (list.length <= 2 || this.isProductsExpanded(msg.id)) {
+      return list;
+    }
+    return list.slice(0, 2);
+  }
+
+  isProductsExpanded(msgId: string): boolean {
+    return this.expandedProductMsgIds().has(msgId);
+  }
+
+  toggleProductsExpanded(msgId: string): void {
+    this.expandedProductMsgIds.update(prev => {
+      const next = new Set(prev);
+      if (next.has(msgId)) {
+        next.delete(msgId);
+      } else {
+        next.add(msgId);
+      }
+      return next;
+    });
+  }
+
   closeFromKeyboard(): void {
     if (!this.isOpen()) return;
+    if (this.showHistory()) {
+      if (this.historyDrawer?.cancelConfirmIfOpen()) {
+        return;
+      }
+      this.showHistory.set(false);
+      setTimeout(() => this.historyToggleBtn?.nativeElement.focus(), 40);
+      return;
+    }
     this.isOpen.set(false);
     setTimeout(() => this.chatFabBtn?.nativeElement.focus(), 40);
   }
@@ -674,19 +712,29 @@ export class ChatWidgetComponent implements OnDestroy {
 
   copyReply(index: number): void {
     const msg = this.messages()[index];
-    if (!msg || !navigator.clipboard) {
+    if (!msg) {
       return;
     }
-    navigator.clipboard.writeText(msg.content).then(() => {
-      this.messages.update(list =>
-        list.map((m, i) => (i === index ? { ...m, copied: true } : m))
-      );
-      setTimeout(() => {
+    if (!navigator.clipboard) {
+      this.toast.error('Trình duyệt không hỗ trợ sao chép tự động.');
+      return;
+    }
+    navigator.clipboard
+      .writeText(msg.content)
+      .then(() => {
         this.messages.update(list =>
-          list.map((m, i) => (i === index ? { ...m, copied: false } : m))
+          list.map((m, i) => (i === index ? { ...m, copied: true } : m))
         );
-      }, 1500);
-    });
+        this.liveAnnouncement.set('Đã sao chép câu trả lời vào bộ nhớ tạm.');
+        setTimeout(() => {
+          this.messages.update(list =>
+            list.map((m, i) => (i === index ? { ...m, copied: false } : m))
+          );
+        }, 1500);
+      })
+      .catch(() => {
+        this.toast.error('Không thể sao chép nội dung. Vui lòng thử chọn và copy thủ công.');
+      });
   }
 
   toggleFeedback(msg: UiChatMessage, choice: 'up' | 'down'): void {
@@ -797,8 +845,13 @@ export class ChatWidgetComponent implements OnDestroy {
       retryImageBase64: imgB64,
       retryImageMime: imgMime
     };
-    const markIncomplete = (errorCode: string, message: string): void => {
-      const incomplete = { isError: true, errorCode, ...retry };
+    const markIncomplete = (errorCode: string, message: string, stopped = false): void => {
+      const incomplete = {
+        isError: !stopped,
+        isStopped: stopped,
+        errorCode,
+        ...retry
+      };
       if (assistantId) {
         this.messages.update(list => list.map(item =>
           item.id === assistantId ? { ...item, ...incomplete, recoveryHint: message } : item
@@ -806,6 +859,7 @@ export class ChatWidgetComponent implements OnDestroy {
       } else {
         this.messages.update(list => [...list, this.createMessage('assistant', message, incomplete)]);
       }
+      this.liveAnnouncement.set(stopped ? 'Đã dừng phản hồi.' : message);
     };
     if (!this.sessionId() && !this.guestToken()) {
       this.guestToken.set(randomHex(32));
@@ -830,7 +884,8 @@ export class ChatWidgetComponent implements OnDestroy {
             this.hasStreamError.set(!stopped);
             markIncomplete(
               stopped ? 'STREAM_STOPPED' : 'STREAM_INTERRUPTED',
-              stopped ? 'Đã dừng phản hồi.' : 'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.'
+              stopped ? 'Đã dừng phản hồi.' : 'Kết nối phản hồi bị ngắt giữa chừng. Vui lòng thử lại.',
+              stopped
             );
           }
           this.isSending.set(false);
@@ -883,7 +938,8 @@ export class ChatWidgetComponent implements OnDestroy {
                   ? 'Không thể hoàn tất phản hồi từ AI. Bạn có thể thử lại.'
                   : null;
             if (errCode) {
-              markIncomplete(errCode, recoveryHint ?? 'Không thể hoàn tất phản hồi từ AI.');
+              const isStoppedStatus = errCode === 'STREAM_STOPPED';
+              markIncomplete(errCode, recoveryHint ?? 'Không thể hoàn tất phản hồi từ AI.', isStoppedStatus);
             } else if (assistantId) {
               const targetId = assistantId;
               this.messages.update(list =>
@@ -898,6 +954,7 @@ export class ChatWidgetComponent implements OnDestroy {
                     : m
                 )
               );
+              this.liveAnnouncement.set('Trợ lý AI đã trả lời xong.');
             }
             if (evt.suggestions && evt.suggestions.length > 0) {
               this.suggestions.set(evt.suggestions);
@@ -976,12 +1033,16 @@ export class ChatWidgetComponent implements OnDestroy {
     }
   }
 
-  scrollToBottom(force = false): void {
+  scrollToBottom(force = false, smooth = false): void {
     setTimeout(() => {
       const el = this.messagesContainer?.nativeElement;
       if (!el) return;
       if (force || this.isNearBottom()) {
-        el.scrollTop = el.scrollHeight;
+        if (smooth && typeof el.scrollTo === 'function') {
+          el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        } else {
+          el.scrollTop = el.scrollHeight;
+        }
         this.isNearBottom.set(true);
         this.hasNewBelow.set(false);
       }
