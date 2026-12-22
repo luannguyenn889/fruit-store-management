@@ -12,6 +12,7 @@ import { Injectable, signal } from '@angular/core';
 export class ChatContextService {
   readonly activeProductId = signal<string | null>(null);
   readonly activeProductName = signal<string | null>(null);
+  readonly openRequestSeq = signal(0);
 
   setActiveProduct(id: string | null, name?: string | null): void {
     this.activeProductId.set(id);
@@ -21,5 +22,9 @@ export class ChatContextService {
   clearActiveProduct(): void {
     this.activeProductId.set(null);
     this.activeProductName.set(null);
+  }
+
+  requestOpenChat(): void {
+    this.openRequestSeq.update(n => n + 1);
   }
 }

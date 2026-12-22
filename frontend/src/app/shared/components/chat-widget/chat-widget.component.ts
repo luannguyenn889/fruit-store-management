@@ -240,6 +240,20 @@ export class ChatWidgetComponent implements OnDestroy {
         });
       }
     });
+
+    // Cho phép các trang (ví dụ Landing Page) yêu cầu mở khung chat Trợ lý AI
+    effect(() => {
+      const seq = this.chatContext.openRequestSeq();
+      if (seq > 0) {
+        untracked(() => {
+          if (!this.isOpen()) {
+            this.toggleOpen();
+          } else {
+            setTimeout(() => this.chatInputEl?.nativeElement.focus(), 60);
+          }
+        });
+      }
+    });
   }
 
   ngOnDestroy(): void {
