@@ -31,7 +31,7 @@
 .chat-fab {
   height: 48px;
   min-width: 48px;
-  padding: 0 18px;
+  padding: 0 16px 0 6px;
   border-radius: var(--radius-full, 9999px);
   border: 1px solid rgba(255, 255, 255, 0.22);
   background-color: var(--color-brand-800, #1B5E39);
@@ -46,6 +46,17 @@
   box-shadow: 0 10px 26px rgba(27, 94, 57, 0.28);
   transition: transform var(--transition-fast, 0.15s ease),
     background-color var(--transition-fast, 0.15s ease);
+}
+
+.fab-mascot-img {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background-color: #EAF7EE;
+  flex-shrink: 0;
+  display: block;
 }
 
 .chat-fab.open {
@@ -158,14 +169,23 @@
 }
 
 .brand-emblem {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background-color: rgba(255, 255, 255, 0.14);
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background-color: #EAF7EE;
+  border: 2px solid rgba(255, 255, 255, 0.65);
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.mascot-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .chat-title-row {
@@ -346,17 +366,25 @@
 }
 
 .bot-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
   background-color: var(--color-brand-100, #E8F5EC);
   color: var(--color-brand-800, #1B5E39);
   border: 1px solid var(--color-border, #DDE5DF);
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   margin-top: 2px;
+}
+
+.mascot-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .bot-avatar.error-avatar {
