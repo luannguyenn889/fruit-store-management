@@ -282,11 +282,21 @@
     </div>
 
     @if (activeOrder(); as order) {
-      <div class="active-order-panel" aria-live="polite">
+      <div class="active-order-panel" aria-live="polite" [attr.aria-busy]="isCreatingPayment() || isRefreshingOrder()">
         <div class="active-order-heading">
-          <div>
-            <span class="order-code-label">Đơn hàng</span>
-            <h3>{{ order.order_code }}</h3>
+          <div class="order-title-group">
+            <span class="order-code-label">Đơn hàng của bạn</span>
+            <div class="order-code-row">
+              <h3>{{ order.order_code }}</h3>
+              <button
+                type="button"
+                class="btn-copy-inline"
+                (click)="copyTransferField('code', order.order_code)"
+                [attr.aria-label]="'Sao chép mã đơn ' + order.order_code"
+              >
+                {{ copiedField() === 'code' ? 'Đã chép' : 'Sao chép' }}
+              </button>
+            </div>
           </div>
           <span class="order-status" [class]="'status-' + order.status.toLowerCase()">
             {{ orderStatusLabel(order.status) }}
@@ -296,85 +306,164 @@
         @if (order.status === 'PENDING_PAYMENT') {
           @if (countdownExpired()) {
             <div class="checkout-notice expired-notice" role="status">
-              Đã hết thời gian chờ thanh toán. Hệ thống đang cập nhật trạng thái đơn.
+              <span class="notice-dot expired" aria-hidden="true"></span>
+              <span>Đã hết thời gian chờ thanh toán. Hệ thống đang cập nhật trạng thái đơn.</span>
             </div>
           } @else {
-            <div class="checkout-notice">
-              Hoàn tất thanh toán trong <strong>{{ formatCountdown() }}</strong>.
+            <div class="checkout-notice" [class.urgent-notice]="isCountdownUrgent()">
+              <span class="notice-dot" [class.urgent]="isCountdownUrgent()" aria-hidden="true"></span>
+              <span>Hoàn tất thanh toán trong <strong class="countdown-value">{{ formatCountdown() }}</strong></span>
             </div>
           }
 
           @if (paymentError()) {
-            <p class="checkout-error" role="alert">{{ paymentError() }}</p>
-            @if (!countdownExpired()) {
-              <button
-                type="button"
-                class="btn-add-to-cart"
-                [disabled]="isCreatingPayment()"
-                (click)="retryPayment()"
-              >
-                {{ isCreatingPayment() ? 'Đang thử lại...' : 'Thử khởi tạo thanh toán lại' }}
-              </button>
-            }
+            <div class="payment-error-box" role="alert">
+              <p class="checkout-error">{{ paymentError() }}</p>
+              @if (!countdownExpired()) {
+                <button
+                  type="button"
+                  class="btn-add-to-cart"
+                  [disabled]="isCreatingPayment()"
+                  (click)="retryPayment()"
+                >
+                  {{ isCreatingPayment() ? 'Đang thử lại...' : 'Thử khởi tạo thanh toán lại' }}
+                </button>
+              }
+            </div>
           }
 
           @if (activePayment(); as payment) {
-            <div class="payment-instructions">
+            <div class="payment-layout" [class.no-qr]="!payment.qr_url">
               @if (payment.qr_url) {
-                <img [src]="payment.qr_url" alt="Mã QR thanh toán cho đơn hàng" class="payment-qr" />
-              }
-              @if (payment.qr_content) {
-                <p>Nội dung thanh toán</p>
-                <code>{{ payment.qr_content }}</code>
-              }
-              <p>Phương thức: {{ paymentMethodLabel(payment.method) }}</p>
-              <span class="payment-status-badge" [class]="'payment-' + payment.status.toLowerCase()">
-                {{ paymentStatusLabel(payment.status) }}
-              </span>
-              <p class="payment-hint">
-                @if (payment.method === 'BANK_QR') {
-                  Chỉ chuyển khoản theo mã QR và nội dung thanh toán ở trên. Trạng thái sẽ được hệ thống cập nhật sau khi nhận tiền.
-                } @else {
-                  Đây là cổng thanh toán mô phỏng dùng để kiểm thử. Chọn kết quả bên dưới để xác nhận luồng thanh toán.
-                }
-              </p>
-              @if ((payment.method === 'VNPAY_MOCK' || payment.method === 'MOMO_MOCK') && payment.status === 'PENDING') {
-                <div class="mock-payment-actions">
-                  <button
-                    type="button"
-                    class="mock-payment-success"
-                    [disabled]="isSimulatingPayment()"
-                    (click)="simulatePaymentResult('SUCCEEDED')"
-                  >
-                    {{ isSimulatingPayment() ? 'Đang xác nhận...' : 'Mô phỏng thanh toán thành công' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="mock-payment-failure"
-                    [disabled]="isSimulatingPayment()"
-                    (click)="simulatePaymentResult('FAILED')"
-                  >
-                    Mô phỏng thanh toán thất bại
-                  </button>
+                <div class="payment-qr-card">
+                  <div class="payment-qr-frame">
+                    <img [src]="payment.qr_url" alt="Mã QR thanh toán VietQR cho đơn hàng {{ order.order_code }}" class="payment-qr" />
+                  </div>
+                  <p class="payment-qr-caption">Quét mã bằng ứng dụng Ngân hàng hoặc Ví điện tử hỗ trợ VietQR</p>
                 </div>
               }
+
+              <div class="payment-details-card">
+                <div class="payment-amount-row">
+                  <span>Số tiền cần thanh toán</span>
+                  <strong>{{ formatVnd(order.total_amount) }}</strong>
+                </div>
+
+                @if (payment.qr_content) {
+                  <div class="payment-copy-block">
+                    <span class="detail-label">Nội dung chuyển khoản</span>
+                    <div class="copy-code-row">
+                      <code>{{ payment.qr_content }}</code>
+                      <button
+                        type="button"
+                        class="btn-copy-pill"
+                        (click)="copyTransferField('content', payment.qr_content)"
+                        aria-label="Sao chép nội dung chuyển khoản"
+                      >
+                        {{ copiedField() === 'content' ? 'Đã chép ✓' : 'Sao chép' }}
+                      </button>
+                    </div>
+                  </div>
+                }
+
+                <div class="payment-meta-grid">
+                  <div class="payment-meta-item">
+                    <span class="detail-label">Phương thức</span>
+                    <strong>{{ paymentMethodLabel(payment.method) }}</strong>
+                  </div>
+                  <div class="payment-meta-item">
+                    <span class="detail-label">Trạng thái thanh toán</span>
+                    <span class="payment-status-badge" [class]="'payment-' + payment.status.toLowerCase()">
+                      {{ paymentStatusLabel(payment.status) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="payment-hint-box">
+                  @if (payment.method === 'BANK_QR') {
+                    Chỉ chuyển khoản đúng số tiền và nội dung ở trên. Hệ thống sẽ tự động cập nhật trạng thái đơn ngay khi nhận được tiền.
+                  } @else {
+                    Đây là cổng thanh toán mô phỏng dùng để kiểm thử. Chọn kết quả bên dưới để xác nhận luồng thanh toán.
+                  }
+                </div>
+
+                @if ((payment.method === 'VNPAY_MOCK' || payment.method === 'MOMO_MOCK') && payment.status === 'PENDING') {
+                  <div class="mock-payment-actions">
+                    <button
+                      type="button"
+                      class="mock-payment-success"
+                      [disabled]="isSimulatingPayment()"
+                      (click)="simulatePaymentResult('SUCCEEDED')"
+                    >
+                      {{ isSimulatingPayment() ? 'Đang xác nhận...' : 'Mô phỏng thanh toán thành công' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="mock-payment-failure"
+                      [disabled]="isSimulatingPayment()"
+                      (click)="simulatePaymentResult('FAILED')"
+                    >
+                      Mô phỏng thanh toán thất bại
+                    </button>
+                  </div>
+                }
+
+                <div class="payment-actions-row">
+                  <button
+                    type="button"
+                    class="refresh-order-button"
+                    [disabled]="isRefreshingOrder()"
+                    (click)="refreshOrderStatus()"
+                  >
+                    {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
+                  </button>
+                  <a routerLink="/profile" class="btn-secondary-link">
+                    Xem đơn trong tài khoản
+                  </a>
+                </div>
+              </div>
             </div>
           } @else if (isCreatingPayment()) {
-            <p class="cart-subtitle">Đang khởi tạo giao dịch thanh toán...</p>
+            <div class="payment-loading-card" role="status">
+              <div class="payment-loading-spinner" aria-hidden="true"></div>
+              <p>Đang khởi tạo mã QR và thông tin thanh toán...</p>
+            </div>
+          } @else {
+            <div class="payment-actions-row">
+              <button
+                type="button"
+                class="refresh-order-button"
+                [disabled]="isRefreshingOrder()"
+                (click)="refreshOrderStatus()"
+              >
+                {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
+              </button>
+              <a routerLink="/profile" class="btn-secondary-link">
+                Xem đơn trong tài khoản
+              </a>
+            </div>
           }
-          <button
-            type="button"
-            class="refresh-order-button"
-            [disabled]="isRefreshingOrder()"
-            (click)="refreshOrderStatus()"
-          >
-            {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
-          </button>
         } @else {
-          <p class="checkout-notice">Trạng thái hiện tại: {{ orderStatusLabel(order.status) }}.</p>
-          <button type="button" class="refresh-order-button" (click)="startNewOrder()">
-            Tiếp tục mua sắm
-          </button>
+          <div class="order-result-card" [class.result-success]="order.status === 'PAID' || order.status === 'COMPLETED'">
+            <div class="order-result-copy">
+              <strong>
+                {{
+                  order.status === 'PAID' || order.status === 'COMPLETED'
+                    ? 'Thanh toán thành công!'
+                    : 'Đơn hàng đã cập nhật trạng thái'
+                }}
+              </strong>
+              <p>Trạng thái hiện tại: {{ orderStatusLabel(order.status) }} · Tổng tiền: {{ formatVnd(order.total_amount) }}.</p>
+            </div>
+            <div class="payment-actions-row">
+              <button type="button" class="refresh-order-button" (click)="startNewOrder()">
+                Tiếp tục mua sắm
+              </button>
+              <a routerLink="/profile" class="btn-secondary-link">
+                Xem lịch sử đơn
+              </a>
+            </div>
+          </div>
         }
 
         @if (checkoutError()) {
