@@ -67,6 +67,7 @@
               src="/images/landing-hero-orchard.jpg"
               alt="Minh họa giỏ trái cây tươi Fresh Orchard với xoài, dâu tây, táo và bưởi da xanh"
               class="hero-art-img"
+              fetchpriority="high"
             />
             <div class="floating-badge">
               <span class="badge-icon" aria-hidden="true">
@@ -103,8 +104,19 @@
           </div>
         } @else if (featuredProducts().length === 0) {
           <div class="empty-showcase">
-            <p>Danh sách sản phẩm nổi bật đang được cập nhật. Bạn có thể ghé thăm Cửa hàng để xem toàn bộ trái cây tươi hôm nay.</p>
-            <a routerLink="/shop" class="cta-secondary">Mở Cửa hàng</a>
+            <p>
+              {{
+                productsError()
+                  ? 'Không thể tải danh sách sản phẩm lúc này. Vui lòng thử lại hoặc ghé thăm Cửa hàng.'
+                  : 'Danh sách sản phẩm nổi bật đang được cập nhật. Bạn có thể ghé thăm Cửa hàng để xem toàn bộ trái cây tươi hôm nay.'
+              }}
+            </p>
+            <div class="empty-showcase-actions">
+              @if (productsError()) {
+                <button type="button" class="cta-primary" (click)="retryLoadProducts()">Thử lại</button>
+              }
+              <a routerLink="/shop" class="cta-secondary">Mở Cửa hàng</a>
+            </div>
           </div>
         } @else {
           <div class="products-grid">
@@ -120,6 +132,8 @@
                       [src]="imgUrl"
                       [alt]="prod.name"
                       class="featured-photo"
+                      loading="lazy"
+                      decoding="async"
                       (error)="markImageFailed(prod.id)"
                     />
                   } @else {
@@ -130,6 +144,9 @@
                     </div>
                   }
                   <span class="origin-tag">{{ prod.origin || 'Việt Nam' }}</span>
+                  @if (getStockBadge(prod.id); as badge) {
+                    <span class="stock-tag" [class]="badge.cssClass">{{ badge.label }}</span>
+                  }
                 </div>
 
                 <div class="featured-body">
@@ -228,6 +245,36 @@
       </div>
     </section>
 
+    <!-- 3.5 AI ASSISTANT MASCOT SPOTLIGHT -->
+    <section class="section-block mascot-spotlight-section">
+      <div class="section-inner">
+        <div class="mascot-spotlight-card">
+          <div class="mascot-portrait-wrap">
+            <img
+              src="/images/ai-mascot.jpg"
+              alt="Mascot Trợ lý AI Fresh Orchard"
+              class="mascot-portrait"
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
+          <div class="mascot-copy">
+            <span class="mascot-eyebrow">Trợ lý AI Fresh Orchard · Hỗ trợ 24/7</span>
+            <h2>Chưa biết chọn quả nào? Hỏi hoặc gửi ảnh cho mình nhé!</h2>
+            <p>
+              Tra nhanh giá bán, kiểm tra còn hàng theo thời gian thực, nhận diện trái cây qua ảnh và gợi ý cách bảo quản tươi lâu đúng nhiệt độ.
+            </p>
+          </div>
+          <button type="button" class="cta-primary mascot-cta-btn" (click)="openAssistant()">
+            Thử hỏi Trợ lý AI
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="17" height="17" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
     <!-- 4. FRESHNESS JOURNEY WITH ILLUSTRATION -->
     <section class="section-block fefo-section">
       <div class="section-inner fefo-grid">
@@ -236,6 +283,8 @@
             src="/images/landing-fefo-workflow.jpg"
             alt="Minh họa quy trình tuyển chọn, phân loại và bảo quản mát trái cây tươi tại Fresh Orchard"
             class="fefo-art-img"
+            loading="lazy"
+            decoding="async"
           />
         </div>
 
@@ -289,14 +338,18 @@
 
         <div class="collection-explorer">
           <div class="collection-tabs" role="tablist" aria-label="Danh mục trái cây và dịch vụ">
-            @for (col of fruitCollections; track col.id) {
+            @for (col of fruitCollections; track col.id; let idx = $index) {
               <button
                 type="button"
                 role="tab"
+                [id]="'col-tab-' + col.id"
+                [attr.aria-controls]="'col-panel-' + col.id"
+                [attr.tabindex]="selectedCollectionId() === col.id ? 0 : -1"
                 class="collection-tab-btn"
                 [class.active]="selectedCollectionId() === col.id"
                 [attr.aria-selected]="selectedCollectionId() === col.id"
                 (click)="selectCollection(col.id)"
+                (keydown)="onCollectionTabKeydown($event, idx)"
               >
                 <span class="collection-tab-name">{{ col.name }}</span>
                 <span class="collection-tab-tag">{{ col.tag }}</span>
@@ -304,7 +357,12 @@
             }
           </div>
 
-          <div class="collection-detail-card" role="tabpanel">
+          <div
+            class="collection-detail-card"
+            role="tabpanel"
+            [id]="'col-panel-' + selectedCollection().id"
+            [attr.aria-labelledby]="'col-tab-' + selectedCollection().id"
+          >
             <div class="collection-detail-top">
               <div>
                 <div class="collection-detail-title-row">
@@ -327,14 +385,47 @@
             </div>
 
             <div class="collection-detail-footer">
-              <a routerLink="/shop" class="collection-shop-link">
-                Xem sản phẩm tại Cửa hàng
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="16" height="16" aria-hidden="true">
-                  <line x1="5" y1="12" x2="19" y2="12"/>
-                  <polyline points="12 5 19 12 12 19"/>
-                </svg>
-              </a>
+              @if (selectedCollection().id === 'assistant') {
+                <button type="button" class="collection-shop-link as-btn" (click)="openAssistant()">
+                  Mở Trợ lý AI ngay
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="16" height="16" aria-hidden="true">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                  </svg>
+                </button>
+              } @else {
+                <a
+                  routerLink="/shop"
+                  [queryParams]="selectedCollection().shopQuery ? { q: selectedCollection().shopQuery } : null"
+                  class="collection-shop-link"
+                >
+                  Xem sản phẩm tại Cửa hàng
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="16" height="16" aria-hidden="true">
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                    <polyline points="12 5 19 12 12 19"/>
+                  </svg>
+                </a>
+              }
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5.5 STORE INFO & COMMITMENTS BAR -->
+    <section class="section-block store-info-section">
+      <div class="section-inner">
+        <div class="store-info-grid">
+          <div class="store-info-item">
+            <span class="store-info-title">Giờ mở cửa hàng ngày</span>
+            <span class="store-info-desc">08:00 – 20:00 (kể cả cuối tuần &amp; lễ)</span>
+          </div>
+          <div class="store-info-item">
+            <span class="store-info-title">Thanh toán linh hoạt</span>
+            <span class="store-info-desc">Chuyển khoản VietQR nhanh, thẻ hoặc tiền mặt tại quầy</span>
+          </div>
+          <div class="store-info-item">
+            <span class="store-info-title">Cam kết độ tươi ngon</span>
+            <span class="store-info-desc">Kiểm tra trước khi nhận · Hỗ trợ đổi quả nếu dập hư</span>
           </div>
         </div>
       </div>
@@ -355,6 +446,9 @@
             <a [routerLink]="isLoggedIn() ? '/profile' : '/register'" class="cta-light">
               {{ isLoggedIn() ? 'Tài khoản của tôi' : 'Đăng ký thành viên' }}
             </a>
+            @if (isInternalUser()) {
+              <a routerLink="/dashboard" class="cta-light">Vào trang quản trị</a>
+            }
           </div>
         </div>
       </div>
