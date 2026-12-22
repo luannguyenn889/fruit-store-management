@@ -82,6 +82,7 @@ export class ShopComponent implements OnInit {
   isSubmittingCheckout = signal(false);
   isCreatingPayment = signal(false);
   isRefreshingOrder = signal(false);
+  copiedField = signal<'code' | 'content' | null>(null);
   checkoutError = signal('');
   paymentError = signal('');
   isCartDrawerOpen = signal(false);
@@ -245,6 +246,37 @@ export class ShopComponent implements OnInit {
     if (value === 'BANK_QR' || value === 'VNPAY_MOCK' || value === 'MOMO_MOCK') {
       this.paymentMethod.set(value);
     }
+  }
+
+  copyTransferField(field: 'code' | 'content', value: string | null | undefined): void {
+    const text = (value || '').trim();
+    if (!text) {
+      return;
+    }
+    if (!navigator.clipboard) {
+      this.toastService.warning('Trình duyệt không hỗ trợ sao chép tự động.');
+      return;
+    }
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        this.copiedField.set(field);
+        this.toastService.success(
+          field === 'code' ? 'Đã sao chép mã đơn hàng.' : 'Đã sao chép nội dung chuyển khoản.'
+        );
+        setTimeout(() => {
+          if (this.copiedField() === field) {
+            this.copiedField.set(null);
+          }
+        }, 1800);
+      })
+      .catch(() => {
+        this.toastService.error('Không thể sao chép. Vui lòng chọn văn bản và copy thủ công.');
+      });
+  }
+
+  isCountdownUrgent(): boolean {
+    return this.countdownSeconds() > 0 && this.countdownSeconds() <= 120;
   }
 
   startNewOrder(): void {
