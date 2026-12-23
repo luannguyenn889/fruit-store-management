@@ -82,6 +82,9 @@ export class ShopComponent implements OnInit {
   isSubmittingCheckout = signal(false);
   isCreatingPayment = signal(false);
   isRefreshingOrder = signal(false);
+  isCancellingOrder = signal(false);
+  showCancelConfirm = signal(false);
+  cancelReason = signal('Đổi ý / muốn chọn lại sản phẩm');
   copiedField = signal<'code' | 'content' | null>(null);
   checkoutError = signal('');
   paymentError = signal('');
@@ -279,7 +282,46 @@ export class ShopComponent implements OnInit {
     return this.countdownSeconds() > 0 && this.countdownSeconds() <= 120;
   }
 
+  openCancelConfirm(): void {
+    this.checkoutError.set('');
+    this.showCancelConfirm.set(true);
+  }
+
+  closeCancelConfirm(): void {
+    if (this.isCancellingOrder()) {
+      return;
+    }
+    this.showCancelConfirm.set(false);
+  }
+
+  confirmCancelOrder(): void {
+    const order = this.activeOrder();
+    if (!order || this.isCancellingOrder() || order.status !== 'PENDING_PAYMENT') {
+      return;
+    }
+    this.isCancellingOrder.set(true);
+    this.checkoutError.set('');
+    const reason = this.cancelReason().trim() || 'Khách hàng tự hủy đơn chờ thanh toán';
+    this.orderService.cancelOrder(order.id, { reason }).subscribe({
+      next: cancelled => {
+        this.activeOrder.set(cancelled);
+        this.showCancelConfirm.set(false);
+        this.isCancellingOrder.set(false);
+        this.persistActiveOrder();
+        this.loadPublicStock();
+        this.toastService.success('Đã hủy đơn hàng và giải phóng tồn kho giữ tạm.');
+      },
+      error: err => {
+        this.isCancellingOrder.set(false);
+        const msg = err?.error?.message || 'Không thể hủy đơn hàng lúc này. Vui lòng thử lại.';
+        this.checkoutError.set(msg);
+        this.toastService.error(msg);
+      }
+    });
+  }
+
   startNewOrder(): void {
+    this.showCancelConfirm.set(false);
     this.activeOrder.set(null);
     this.activePayment.set(null);
     this.clearPersistedOrder();

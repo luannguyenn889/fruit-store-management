@@ -656,6 +656,20 @@ export class PosComponent implements OnInit, OnDestroy {
     });
   }
 
+  formatUnitLabel(unit: string | null | undefined): string {
+    const normalized = (unit || '').trim().toLowerCase();
+    switch (normalized) {
+      case 'kg':
+        return 'kg';
+      case 'hop':
+        return 'hộp';
+      case 'qua':
+        return 'quả';
+      default:
+        return unit || '';
+    }
+  }
+
   formatMethodLabel(method: string): string {
     switch (method) {
       case 'CASH':

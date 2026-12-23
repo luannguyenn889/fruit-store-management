@@ -80,7 +80,7 @@
                     {{
                       isOutOfStock(prod.id)
                         ? 'Hết hàng'
-                        : 'Tồn: ' + formatQty(getAvailableStock(prod.id)) + ' ' + prod.unit
+                        : 'Tồn: ' + formatQty(getAvailableStock(prod.id)) + ' ' + formatUnitLabel(prod.unit)
                     }}
                   </span>
                 }
@@ -91,7 +91,7 @@
               <div class="prod-name">{{ prod.name }}</div>
               <div class="prod-bottom">
                 <span class="prod-price">{{ formatVnd(prod.price) }}</span>
-                <span class="prod-unit">/{{ prod.unit }}</span>
+                <span class="prod-unit">/{{ formatUnitLabel(prod.unit) }}</span>
               </div>
             </button>
           }
@@ -190,7 +190,7 @@
                 <div class="cart-item-info">
                   <div class="cart-item-name">{{ item.product.name }}</div>
                   <div class="cart-item-price">
-                    {{ formatVnd(item.product.price) }} / {{ item.product.unit }}
+                    {{ formatVnd(item.product.price) }} / {{ formatUnitLabel(item.product.unit) }}
                   </div>
                 </div>
 
@@ -561,7 +561,7 @@
                 <tr>
                   <td>
                     <div class="receipt-item-name">{{ item.product_name_snapshot }}</div>
-                    <div class="receipt-item-sub">{{ formatVnd(item.unit_price_snapshot) }}/{{ item.unit_snapshot }}</div>
+                    <div class="receipt-item-sub">{{ formatVnd(item.unit_price_snapshot) }}/{{ formatUnitLabel(item.unit_snapshot) }}</div>
                   </td>
                   <td class="text-right receipt-col-qty">{{ formatQty(item.quantity) }}</td>
                   <td class="text-right receipt-col-amount">{{ formatVnd(item.line_total) }}</td>
