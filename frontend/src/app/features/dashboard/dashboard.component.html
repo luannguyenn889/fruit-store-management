@@ -12,12 +12,26 @@
         <h1 class="welcome-title">Xin chào, {{ currentUser()?.full_name || 'Người dùng' }}</h1>
         <div class="welcome-meta">
           <span>Hôm nay, {{ todayLabel }}</span>
+          @if (lastUpdatedAt()) {
+            <span class="meta-separator" aria-hidden="true">•</span>
+            <span>Cập nhật lúc {{ lastUpdatedAt() }}</span>
+          }
           <span class="meta-separator" aria-hidden="true">•</span>
           <span>Dữ liệu thực tế từ hệ thống SOA</span>
         </div>
       </div>
 
       <div class="welcome-right">
+        <button
+          type="button"
+          class="refresh-btn"
+          [disabled]="isRefreshing()"
+          [attr.aria-busy]="isRefreshing()"
+          (click)="refreshAll()"
+        >
+          {{ isRefreshing() ? 'Đang tải...' : 'Làm mới' }}
+        </button>
+
         @if (canOpenProcurement()) {
           <button
             type="button"
@@ -37,7 +51,7 @@
     <!-- 4 KPI CARDS ROW -->
     <section class="kpi-cards-grid">
       <!-- Card 1: Tổng sản phẩm (Dữ liệu thật từ Catalog Service) -->
-      <div class="kpi-card">
+      <a class="kpi-card kpi-card-link" routerLink="/catalog">
         <div class="kpi-header">
           <span class="kpi-title">SẢN PHẨM TRONG CATALOG</span>
           <div class="kpi-icon-pill green-pill" aria-hidden="true">
@@ -59,10 +73,10 @@
             <span class="dot-item"><span class="small-dot blue"></span>{{ inactiveProductsCount() }} tạm ngưng</span>
           </div>
         }
-      </div>
+      </a>
 
       <!-- Card 2: Danh mục trái cây (Dữ liệu thật từ Catalog Service) -->
-      <div class="kpi-card">
+      <a class="kpi-card kpi-card-link" routerLink="/catalog">
         <div class="kpi-header">
           <span class="kpi-title">DANH MỤC TRÁI CÂY</span>
           <div class="kpi-icon-pill green-pill" aria-hidden="true">
@@ -83,10 +97,10 @@
           <div class="kpi-big-value">{{ categories().length }} <span class="unit-text">danh mục</span></div>
           <div class="kpi-sub-text green-text">Đồng bộ trực tiếp từ Catalog DB</div>
         }
-      </div>
+      </a>
 
       @if (canViewBusinessReports()) {
-        <div class="kpi-card">
+        <a class="kpi-card kpi-card-link" routerLink="/reports" [queryParams]="{ tab: 'revenue' }">
           <div class="kpi-header">
             <span class="kpi-title">DOANH THU HÔM NAY</span>
             <div class="kpi-icon-pill green-pill" aria-hidden="true">
@@ -108,13 +122,18 @@
             <div class="kpi-big-value">—</div>
             <div class="kpi-sub-text">Chưa có dữ liệu báo cáo</div>
           }
-        </div>
+        </a>
       }
 
-      <div class="kpi-card">
+      <a class="kpi-card kpi-card-link" routerLink="/reports" [queryParams]="{ tab: 'inventory' }">
         <div class="kpi-header">
           <span class="kpi-title">CẢNH BÁO TỒN KHO</span>
-          <div class="kpi-icon-pill amber-pill" aria-hidden="true">
+          <div
+            class="kpi-icon-pill"
+            [class.amber-pill]="hasStockAlert()"
+            [class.green-pill]="!hasStockAlert()"
+            aria-hidden="true"
+          >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"/>
               <polyline points="12 6 12 12 16 14"/>
@@ -127,9 +146,15 @@
           <div class="kpi-big-value">—</div>
           <div class="kpi-sub-text">Không tải được dữ liệu</div>
         } @else if (canViewBusinessReports() && dashboardReport(); as report) {
-          <div class="kpi-big-value">{{ report.expiring_lots.length }}</div>
-          <div class="kpi-sub-text">
-            {{ report.low_stock_alerts.length }} mặt hàng tồn thấp · lô sắp hết hạn
+          <div class="kpi-big-value">
+            {{ report.expiring_lots.length }} <span class="unit-text">lô</span>
+          </div>
+          <div class="kpi-sub-text" [class.green-text]="!hasStockAlert()">
+            @if (hasStockAlert()) {
+              {{ report.low_stock_alerts.length }} mặt hàng tồn thấp · lô sắp hết hạn
+            } @else {
+              Ổn định · không có cảnh báo
+            }
           </div>
         } @else if (!canViewBusinessReports() && inventoryReport(); as report) {
           <div class="kpi-big-value">{{ formatQty(report.expiring_soon_qty) }}</div>
@@ -138,7 +163,7 @@
           <div class="kpi-big-value">—</div>
           <div class="kpi-sub-text">Chưa có dữ liệu báo cáo</div>
         }
-      </div>
+      </a>
     </section>
 
     <!-- MIDDLE ROW -->
@@ -149,6 +174,12 @@
             <h2 class="section-title">Doanh thu 7 ngày gần nhất</h2>
             <p class="section-subtitle">Doanh thu thuần được tổng hợp theo từng ngày</p>
           </div>
+          @if (canViewBusinessReports() && dashboardReport()?.revenue_last_7_days?.length) {
+            <div class="chart-summary-pills">
+              <span class="summary-pill">Tổng: <strong>{{ formatCompactVnd(sevenDaySummary().revenue) }}</strong></span>
+              <span class="summary-pill">{{ sevenDaySummary().orders }} đơn (POS {{ sevenDaySummary().pos }} · Online {{ sevenDaySummary().online }})</span>
+            </div>
+          }
         </div>
 
         @if (!canViewBusinessReports()) {
@@ -168,15 +199,24 @@
           @if (report.revenue_last_7_days.length) {
             <div class="revenue-chart" role="img" aria-label="Biểu đồ doanh thu thuần trong 7 ngày gần nhất">
               @for (day of report.revenue_last_7_days; track day.report_date) {
-                <div class="revenue-chart-column">
-                  <span class="chart-value" [attr.title]="formatVnd(day.net_revenue)">
+                <div
+                  class="revenue-chart-column"
+                  tabindex="0"
+                  [attr.aria-label]="formatReportDate(day.report_date) + ': ' + formatVnd(day.net_revenue) + ', ' + day.total_orders + ' đơn'"
+                >
+                  <div class="chart-tooltip" role="tooltip">
+                    <strong>{{ formatReportDate(day.report_date) }}</strong>
+                    <span>{{ formatVnd(day.net_revenue) }}</span>
+                    <small>{{ day.total_orders }} đơn (POS {{ day.pos_orders }} · Online {{ day.online_orders }})</small>
+                  </div>
+                  <span class="chart-value" [class.is-zero]="revenueBarHeight(day.net_revenue) === 0" [attr.title]="formatVnd(day.net_revenue)">
                     {{ formatCompactVnd(day.net_revenue) }}
                   </span>
                   <div class="chart-bar-track">
                     <div
                       class="chart-bar"
+                      [class.is-zero]="revenueBarHeight(day.net_revenue) === 0"
                       [style.height.%]="revenueBarHeight(day.net_revenue)"
-                      [attr.title]="formatVnd(day.net_revenue)"
                     ></div>
                   </div>
                   <span class="chart-date">{{ formatReportDate(day.report_date) }}</span>
@@ -259,8 +299,8 @@
       <div class="content-card">
         <div class="card-header-flex">
           <div>
-            <h2 class="section-title">Lô hàng sắp hết hạn</h2>
-            <p class="section-subtitle">Cảnh báo từ dữ liệu tồn kho được tổng hợp</p>
+            <h2 class="section-title">Cảnh báo kho hàng</h2>
+            <p class="section-subtitle">Theo dõi lô sắp hết hạn và mặt hàng tồn thấp</p>
           </div>
           <a routerLink="/reports" [queryParams]="{ tab: 'inventory' }" class="view-all-link">Báo cáo</a>
         </div>
@@ -271,40 +311,85 @@
           <div class="empty-state-panel compact" role="alert">
             <p class="empty-state-title">Chưa tải được cảnh báo tồn kho</p>
             <p class="empty-state-desc">{{ reportsError() }}</p>
+            <button type="button" class="secondary-action-btn" (click)="loadReportSummary()">Thử lại</button>
           </div>
         } @else if (canViewBusinessReports() && dashboardReport(); as report) {
-          @if (report.expiring_lots.length) {
-            <div class="alert-list">
-              @for (lot of report.expiring_lots; track lot.lot_id) {
-                <div class="alert-row">
-                  <div>
-                    <strong>{{ lot.product_name }}</strong>
-                    <span>{{ lot.lot_code }} · HSD {{ lot.expiry_date | date: 'dd/MM/yyyy' }}</span>
-                  </div>
-                  <b>{{ formatQty(lot.remaining_quantity) }} {{ formatUnitLabel(lot.unit) }}</b>
-                </div>
-              }
-            </div>
-          } @else {
-            <div class="empty-state-panel compact">
-              <p class="empty-state-title">Không có lô sắp hết hạn</p>
-            </div>
-          }
-        } @else if (!canViewBusinessReports() && inventoryReport(); as report) {
-          @if (report.items.length) {
-            <div class="alert-list">
-              @for (item of report.items; track item.product_id) {
-                @if (isPositiveQuantity(item.expiring_soon_qty)) {
-                  <div class="alert-row">
-                    <div><strong>{{ item.product_name }}</strong><span>Số lượng cận hạn</span></div>
-                    <b>{{ formatQty(item.expiring_soon_qty) }}</b>
-                  </div>
+          <div class="alert-tabs" role="tablist" aria-label="Loại cảnh báo tồn kho">
+            <button
+              type="button"
+              role="tab"
+              class="alert-tab-btn"
+              [class.active]="alertTab() === 'expiring'"
+              [attr.aria-selected]="alertTab() === 'expiring'"
+              (click)="alertTab.set('expiring')"
+            >
+              Lô cận hạn ({{ report.expiring_lots.length }})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="alert-tab-btn"
+              [class.active]="alertTab() === 'low-stock'"
+              [attr.aria-selected]="alertTab() === 'low-stock'"
+              (click)="alertTab.set('low-stock')"
+            >
+              Tồn thấp ({{ report.low_stock_alerts.length }})
+            </button>
+          </div>
+
+          @if (alertTab() === 'expiring') {
+            @if (report.expiring_lots.length) {
+              <div class="alert-list">
+                @for (lot of report.expiring_lots; track lot.lot_id) {
+                  <a class="alert-row" routerLink="/inventory">
+                    <div>
+                      <strong>{{ lot.product_name }}</strong>
+                      <span>{{ lot.lot_code }} · HSD {{ lot.expiry_date | date: 'dd/MM/yyyy' }}</span>
+                    </div>
+                    <b>{{ formatQty(lot.remaining_quantity) }} {{ formatUnitLabel(lot.unit) }}</b>
+                  </a>
                 }
+              </div>
+            } @else {
+              <div class="empty-state-panel compact">
+                <p class="empty-state-title">Không có lô sắp hết hạn</p>
+                <p class="empty-state-desc">Các lô hàng hiện tại đều còn hạn sử dụng an toàn.</p>
+              </div>
+            }
+          } @else {
+            @if (report.low_stock_alerts.length) {
+              <div class="alert-list">
+                @for (item of report.low_stock_alerts; track item.product_id) {
+                  <a class="alert-row" routerLink="/procurement">
+                    <div>
+                      <strong>{{ item.product_name }}</strong>
+                      <span>Cần lên kế hoạch nhập bổ sung</span>
+                    </div>
+                    <b>{{ formatQty(item.available_quantity) }} {{ formatUnitLabel(item.unit) }}</b>
+                  </a>
+                }
+              </div>
+            } @else {
+              <div class="empty-state-panel compact">
+                <p class="empty-state-title">Không có mặt hàng tồn thấp</p>
+                <p class="empty-state-desc">Lượng tồn khả dụng đang ở mức ổn định.</p>
+              </div>
+            }
+          }
+        } @else if (!canViewBusinessReports() && inventoryReport()) {
+          @if (warehouseExpiringItems().length) {
+            <div class="alert-list">
+              @for (item of warehouseExpiringItems(); track item.product_id) {
+                <a class="alert-row" routerLink="/inventory">
+                  <div><strong>{{ item.product_name }}</strong><span>Số lượng cận hạn</span></div>
+                  <b>{{ formatQty(item.expiring_soon_qty) }}</b>
+                </a>
               }
             </div>
           } @else {
             <div class="empty-state-panel compact">
-              <p class="empty-state-title">Chưa có dữ liệu tồn kho</p>
+              <p class="empty-state-title">Không có sản phẩm sắp hết hạn</p>
+              <p class="empty-state-desc">Các lô hàng trong kho đang ở trạng thái an toàn.</p>
             </div>
           }
         } @else {
@@ -317,7 +402,7 @@
       <div class="content-card">
         <div>
           <h2 class="section-title">Tác vụ nhanh</h2>
-          <p class="section-subtitle">Các chức năng đang hoạt động sẽ sáng</p>
+          <p class="section-subtitle">Truy cập nhanh các nghiệp vụ theo quyền của bạn</p>
         </div>
 
         <div class="quick-tiles-grid">
