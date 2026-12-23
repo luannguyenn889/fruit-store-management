@@ -412,7 +412,7 @@
                   <button
                     type="button"
                     class="refresh-order-button"
-                    [disabled]="isRefreshingOrder()"
+                    [disabled]="isRefreshingOrder() || isCancellingOrder()"
                     (click)="refreshOrderStatus()"
                   >
                     {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
@@ -420,7 +420,58 @@
                   <a routerLink="/profile" class="btn-secondary-link">
                     Xem đơn trong tài khoản
                   </a>
+                  <button
+                    type="button"
+                    class="btn-cancel-order"
+                    [disabled]="isCancellingOrder() || isRefreshingOrder()"
+                    (click)="openCancelConfirm()"
+                  >
+                    Hủy đơn
+                  </button>
                 </div>
+
+                @if (showCancelConfirm()) {
+                  <div class="cancel-confirm-box" role="group" aria-label="Xác nhận hủy đơn hàng">
+                    <p class="cancel-confirm-title">
+                      Xác nhận hủy đơn <strong>{{ order.order_code }}</strong>?
+                    </p>
+                    <p class="cancel-confirm-note">
+                      Nếu bạn đã chuyển khoản, vui lòng <strong>không hủy đơn</strong> mà bấm "Kiểm tra trạng thái đơn".
+                    </p>
+                    <label class="cancel-reason-field" for="shop-cancel-reason">
+                      <span>Lý do hủy</span>
+                      <select
+                        id="shop-cancel-reason"
+                        [ngModel]="cancelReason()"
+                        (ngModelChange)="cancelReason.set($event)"
+                        [disabled]="isCancellingOrder()"
+                      >
+                        <option value="Đổi ý / muốn chọn lại sản phẩm">Đổi ý / muốn chọn lại sản phẩm</option>
+                        <option value="Muốn đổi phương thức thanh toán">Muốn đổi phương thức thanh toán</option>
+                        <option value="Đặt nhầm số lượng">Đặt nhầm số lượng</option>
+                        <option value="Khác">Lý do khác</option>
+                      </select>
+                    </label>
+                    <div class="cancel-confirm-actions">
+                      <button
+                        type="button"
+                        class="btn-confirm-cancel"
+                        [disabled]="isCancellingOrder()"
+                        (click)="confirmCancelOrder()"
+                      >
+                        {{ isCancellingOrder() ? 'Đang hủy đơn...' : 'Xác nhận hủy đơn' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-keep-order"
+                        [disabled]="isCancellingOrder()"
+                        (click)="closeCancelConfirm()"
+                      >
+                        Giữ lại đơn
+                      </button>
+                    </div>
+                  </div>
+                }
               </div>
             </div>
           } @else if (isCreatingPayment()) {
@@ -433,7 +484,7 @@
               <button
                 type="button"
                 class="refresh-order-button"
-                [disabled]="isRefreshingOrder()"
+                [disabled]="isRefreshingOrder() || isCancellingOrder()"
                 (click)="refreshOrderStatus()"
               >
                 {{ isRefreshingOrder() ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái đơn' }}
@@ -441,7 +492,40 @@
               <a routerLink="/profile" class="btn-secondary-link">
                 Xem đơn trong tài khoản
               </a>
+              <button
+                type="button"
+                class="btn-cancel-order"
+                [disabled]="isCancellingOrder() || isRefreshingOrder()"
+                (click)="openCancelConfirm()"
+              >
+                Hủy đơn
+              </button>
             </div>
+            @if (showCancelConfirm()) {
+              <div class="cancel-confirm-box" role="group" aria-label="Xác nhận hủy đơn hàng">
+                <p class="cancel-confirm-title">
+                  Xác nhận hủy đơn <strong>{{ order.order_code }}</strong>?
+                </p>
+                <div class="cancel-confirm-actions">
+                  <button
+                    type="button"
+                    class="btn-confirm-cancel"
+                    [disabled]="isCancellingOrder()"
+                    (click)="confirmCancelOrder()"
+                  >
+                    {{ isCancellingOrder() ? 'Đang hủy đơn...' : 'Xác nhận hủy đơn' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-keep-order"
+                    [disabled]="isCancellingOrder()"
+                    (click)="closeCancelConfirm()"
+                  >
+                    Giữ lại đơn
+                  </button>
+                </div>
+              </div>
+            }
           }
         } @else {
           <div class="order-result-card" [class.result-success]="order.status === 'PAID' || order.status === 'COMPLETED'">

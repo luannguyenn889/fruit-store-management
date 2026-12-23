@@ -1125,6 +1125,113 @@
   text-decoration: none;
 }
 
+.btn-cancel-order {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(180, 35, 24, 0.3);
+  background: var(--color-surface);
+  color: var(--color-danger);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.btn-cancel-order:hover:not(:disabled) {
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger);
+}
+
+.btn-cancel-order:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cancel-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(180, 35, 24, 0.25);
+  background: var(--color-danger-bg);
+}
+
+.cancel-confirm-title {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--color-danger);
+}
+
+.cancel-confirm-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #7A271A;
+}
+
+.cancel-reason-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.cancel-reason-field select {
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.cancel-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-confirm-cancel,
+.btn-keep-order {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-confirm-cancel {
+  border: 1px solid var(--color-danger);
+  background: var(--color-danger);
+  color: #ffffff;
+}
+
+.btn-confirm-cancel:hover:not(:disabled) {
+  background: #912018;
+}
+
+.btn-keep-order {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+.btn-keep-order:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+.btn-confirm-cancel:disabled,
+.btn-keep-order:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .payment-loading-card {
   display: flex;
   align-items: center;
@@ -1743,6 +1850,9 @@
 .btn-copy-inline:focus-visible,
 .btn-copy-pill:focus-visible,
 .btn-secondary-link:focus-visible,
+.btn-cancel-order:focus-visible,
+.btn-confirm-cancel:focus-visible,
+.btn-keep-order:focus-visible,
 .modal-close-btn:focus-visible,
 .cart-drawer-close:focus-visible {
   outline: 3px solid var(--color-brand-700);
