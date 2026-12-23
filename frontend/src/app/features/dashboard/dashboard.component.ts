@@ -61,6 +61,12 @@ export class DashboardComponent implements OnInit {
   inventoryReport = signal<InventoryReport | null>(null);
   isLoadingReports = signal(false);
   reportsError = signal('');
+  lastUpdatedAt = signal<string>('');
+  alertTab = signal<'expiring' | 'low-stock'>('expiring');
+
+  isRefreshing = computed(
+    () => this.isLoadingCatalog() || this.isLoadingReports()
+  );
 
   activeProductsCount = computed(
     () => this.products().filter(p => p.status === 'ACTIVE').length
@@ -69,6 +75,34 @@ export class DashboardComponent implements OnInit {
     () => this.products().filter(p => p.status !== 'ACTIVE').length
   );
   topCatalogPreview = computed(() => this.products().slice(0, 5));
+
+  hasStockAlert = computed(() => {
+    if (this.canViewBusinessReports()) {
+      const report = this.dashboardReport();
+      return (report?.expiring_lots.length ?? 0) > 0 || (report?.low_stock_alerts.length ?? 0) > 0;
+    }
+    const qty = Number(this.inventoryReport()?.expiring_soon_qty ?? 0);
+    return Number.isFinite(qty) && qty > 0;
+  });
+
+  warehouseExpiringItems = computed(() =>
+    (this.inventoryReport()?.items ?? []).filter(item =>
+      this.isPositiveQuantity(item.expiring_soon_qty)
+    )
+  );
+
+  sevenDaySummary = computed(() => {
+    const days = this.dashboardReport()?.revenue_last_7_days ?? [];
+    return days.reduce(
+      (acc, day) => ({
+        revenue: acc.revenue + (Number(day.net_revenue) || 0),
+        orders: acc.orders + (day.total_orders || 0),
+        pos: acc.pos + (day.pos_orders || 0),
+        online: acc.online + (day.online_orders || 0)
+      }),
+      { revenue: 0, orders: 0, pos: 0, online: 0 }
+    );
+  });
 
   constructor(
     public authService: AuthService,
@@ -85,6 +119,17 @@ export class DashboardComponent implements OnInit {
     this.loadReportSummary();
   }
 
+  refreshAll(): void {
+    this.loadRealCatalogSummary();
+    this.loadReportSummary();
+  }
+
+  private markUpdated(): void {
+    this.lastUpdatedAt.set(
+      new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+    );
+  }
+
   loadReportSummary(): void {
     this.isLoadingReports.set(true);
     this.reportsError.set('');
@@ -94,6 +139,7 @@ export class DashboardComponent implements OnInit {
         next: report => {
           this.dashboardReport.set(report);
           this.isLoadingReports.set(false);
+          this.markUpdated();
         },
         error: err => {
           this.reportsError.set(this.extractError(
@@ -110,6 +156,7 @@ export class DashboardComponent implements OnInit {
       next: report => {
         this.inventoryReport.set(report);
         this.isLoadingReports.set(false);
+        this.markUpdated();
       },
       error: err => {
         this.reportsError.set(this.extractError(
@@ -125,7 +172,10 @@ export class DashboardComponent implements OnInit {
     const daily = this.dashboardReport()?.revenue_last_7_days ?? [];
     const max = Math.max(...daily.map(day => Number(day.net_revenue)), 0);
     const amount = Number(value);
-    return max > 0 && Number.isFinite(amount) ? Math.max(4, (amount / max) * 100) : 0;
+    if (!Number.isFinite(amount) || amount <= 0 || max <= 0) {
+      return 0;
+    }
+    return Math.max(4, (amount / max) * 100);
   }
 
   formatReportDate(value: string): string {

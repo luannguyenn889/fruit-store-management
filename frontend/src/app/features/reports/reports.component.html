@@ -5,23 +5,50 @@
         <h1 class="page-title">Báo cáo hoạt động</h1>
         <p class="page-subtitle">Số liệu tổng hợp từ Reporting Service.</p>
       </div>
-      <button type="button" class="refresh-button" (click)="loadReports()">Làm mới</button>
+      <button
+        type="button"
+        class="refresh-button"
+        [disabled]="isAnyLoading()"
+        [attr.aria-busy]="isAnyLoading()"
+        (click)="loadReports()"
+      >
+        {{ isAnyLoading() ? 'Đang tải...' : 'Làm mới' }}
+      </button>
     </section>
 
-    <section class="report-toolbar" aria-label="Khoảng thời gian báo cáo">
-      <div class="date-field">
-        <label for="report-from-date">Từ ngày</label>
-        <input id="report-from-date" type="date" [value]="fromDate()" (input)="updateFromDate($event)" />
-      </div>
-      <div class="date-field">
-        <label for="report-to-date">Đến ngày</label>
-        <input id="report-to-date" type="date" [value]="toDate()" (input)="updateToDate($event)" />
-      </div>
-      <button type="button" class="primary-button" (click)="loadReports()">Áp dụng</button>
-      @if (dateError()) {
-        <span class="date-error" role="alert">{{ dateError() }}</span>
-      }
-    </section>
+    @if (activeTab() === 'inventory') {
+      <section class="report-toolbar snapshot-toolbar" aria-label="Thông tin ảnh chụp tồn kho">
+        <div class="snapshot-badge">
+          <span class="snapshot-dot" aria-hidden="true"></span>
+          @if (inventory(); as inv) {
+            <span>Ảnh chụp tồn kho ngày <strong>{{ inv.snapshot_date | date: 'dd/MM/yyyy' }}</strong> (không phụ thuộc khoảng ngày)</span>
+          } @else {
+            <span>Báo cáo tồn kho lấy theo ảnh chụp mới nhất</span>
+          }
+        </div>
+        <a routerLink="/inventory" class="toolbar-link-btn">Đi đến Tồn kho &amp; Lô FEFO</a>
+      </section>
+    } @else {
+      <section class="report-toolbar" aria-label="Khoảng thời gian báo cáo">
+        <div class="date-field">
+          <label for="report-from-date">Từ ngày</label>
+          <input id="report-from-date" type="date" [value]="fromDate()" (input)="updateFromDate($event)" />
+        </div>
+        <div class="date-field">
+          <label for="report-to-date">Đến ngày</label>
+          <input id="report-to-date" type="date" [value]="toDate()" (input)="updateToDate($event)" />
+        </div>
+        <button type="button" class="primary-button" [disabled]="isAnyLoading()" (click)="loadReports()">Áp dụng</button>
+        <div class="quick-range-group" role="group" aria-label="Chọn nhanh khoảng thời gian">
+          <button type="button" class="range-chip" (click)="applyQuickRange('7d')">7 ngày</button>
+          <button type="button" class="range-chip" (click)="applyQuickRange('30d')">30 ngày</button>
+          <button type="button" class="range-chip" (click)="applyQuickRange('month')">Tháng này</button>
+        </div>
+        @if (dateError()) {
+          <span class="date-error" role="alert">{{ dateError() }}</span>
+        }
+      </section>
+    }
 
     <nav class="report-tabs" role="tablist" aria-label="Nhóm báo cáo">
       @for (tab of visibleTabs(); track tab.key) {
@@ -167,7 +194,14 @@
 
     @if (activeTab() === 'inventory') {
       <section class="report-section" id="report-panel-inventory" role="tabpanel" tabindex="0" aria-labelledby="report-tab-inventory" aria-label="Tổng hợp tồn kho">
-        <h2 class="section-title">Tồn kho</h2>
+        <div class="section-head-row">
+          <h2 class="section-title">Tồn kho</h2>
+          @if (filteredInventoryItems().length) {
+            <button type="button" class="refresh-button export-btn" (click)="exportInventoryCsv()">
+              Xuất CSV
+            </button>
+          }
+        </div>
         @if (isLoadingInventory()) {
           <app-skeleton-loader variant="kpi" [rows]="3"></app-skeleton-loader>
         } @else if (inventoryError()) {
@@ -185,7 +219,7 @@
               <span>Đang giữ</span>
               <strong>{{ formatQuantity(report.total_reserved) }}</strong>
             </article>
-            <article class="metric-card">
+            <article class="metric-card" [class.warning-metric]="hasExpiringTotal()">
               <span>Sắp hết hạn</span>
               <strong>{{ formatQuantity(report.expiring_soon_qty) }}</strong>
             </article>
@@ -195,24 +229,122 @@
             </article>
           </div>
           @if (report.items.length) {
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr><th>Sản phẩm</th><th>Tồn</th><th>Đang giữ</th><th>Sắp hết hạn</th><th>Giá trị</th></tr>
-                </thead>
-                <tbody>
-                  @for (item of report.items; track item.product_id) {
-                    <tr>
-                      <td>{{ item.product_name }}</td>
-                      <td>{{ formatQuantity(item.total_remaining) }}</td>
-                      <td>{{ formatQuantity(item.total_reserved) }}</td>
-                      <td>{{ formatQuantity(item.expiring_soon_qty) }}</td>
-                      <td>{{ formatVnd(item.inventory_value) }}</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
+            <div class="inventory-controls">
+              <label class="sr-only" for="inv-search-input">Tìm sản phẩm trong bảng tồn kho</label>
+              <input
+                id="inv-search-input"
+                type="search"
+                class="inventory-search-input"
+                placeholder="Tìm theo tên sản phẩm..."
+                [value]="inventorySearch()"
+                (input)="onInventorySearchInput($event)"
+              />
+              <div class="filter-chip-group" role="group" aria-label="Lọc nhanh tồn kho">
+                <button
+                  type="button"
+                  class="range-chip"
+                  [class.active]="inventoryFilter() === 'all'"
+                  (click)="inventoryFilter.set('all')"
+                >
+                  Tất cả ({{ report.items.length }})
+                </button>
+                <button
+                  type="button"
+                  class="range-chip"
+                  [class.active]="inventoryFilter() === 'expiring'"
+                  (click)="inventoryFilter.set('expiring')"
+                >
+                  Sắp hết hạn
+                </button>
+                <button
+                  type="button"
+                  class="range-chip"
+                  [class.active]="inventoryFilter() === 'reserved'"
+                  (click)="inventoryFilter.set('reserved')"
+                >
+                  Đang giữ đơn
+                </button>
+              </div>
             </div>
+
+            @if (filteredInventoryItems().length) {
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th class="col-product" [attr.aria-sort]="getInventoryAriaSort('product_name')">
+                        <button type="button" class="sort-btn" (click)="sortInventoryBy('product_name')">
+                          Sản phẩm
+                          @if (inventorySortKey() === 'product_name') {
+                            <span aria-hidden="true">{{ inventorySortDir() === 'asc' ? '↑' : '↓' }}</span>
+                          }
+                        </button>
+                      </th>
+                      <th class="num-col" [attr.aria-sort]="getInventoryAriaSort('total_remaining')">
+                        <button type="button" class="sort-btn align-right" (click)="sortInventoryBy('total_remaining')">
+                          Tồn
+                          @if (inventorySortKey() === 'total_remaining') {
+                            <span aria-hidden="true">{{ inventorySortDir() === 'asc' ? '↑' : '↓' }}</span>
+                          }
+                        </button>
+                      </th>
+                      <th class="num-col" [attr.aria-sort]="getInventoryAriaSort('total_reserved')">
+                        <button type="button" class="sort-btn align-right" (click)="sortInventoryBy('total_reserved')">
+                          Đang giữ
+                          @if (inventorySortKey() === 'total_reserved') {
+                            <span aria-hidden="true">{{ inventorySortDir() === 'asc' ? '↑' : '↓' }}</span>
+                          }
+                        </button>
+                      </th>
+                      <th class="num-col" [attr.aria-sort]="getInventoryAriaSort('expiring_soon_qty')">
+                        <button type="button" class="sort-btn align-right" (click)="sortInventoryBy('expiring_soon_qty')">
+                          Sắp hết hạn
+                          @if (inventorySortKey() === 'expiring_soon_qty') {
+                            <span aria-hidden="true">{{ inventorySortDir() === 'asc' ? '↑' : '↓' }}</span>
+                          }
+                        </button>
+                      </th>
+                      <th class="num-col" [attr.aria-sort]="getInventoryAriaSort('inventory_value')">
+                        <button type="button" class="sort-btn align-right" (click)="sortInventoryBy('inventory_value')">
+                          Giá trị
+                          @if (inventorySortKey() === 'inventory_value') {
+                            <span aria-hidden="true">{{ inventorySortDir() === 'asc' ? '↑' : '↓' }}</span>
+                          }
+                        </button>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (item of filteredInventoryItems(); track item.product_id) {
+                      <tr>
+                        <td class="col-product">{{ item.product_name }}</td>
+                        <td class="num-col">{{ formatQuantity(item.total_remaining) }}</td>
+                        <td class="num-col">{{ formatQuantity(item.total_reserved) }}</td>
+                        <td class="num-col">
+                          @if (isPositive(item.expiring_soon_qty)) {
+                            <span class="qty-warning-badge">{{ formatQuantity(item.expiring_soon_qty) }}</span>
+                          } @else {
+                            <span>{{ formatQuantity(item.expiring_soon_qty) }}</span>
+                          }
+                        </td>
+                        <td class="num-col">{{ formatVnd(item.inventory_value) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                  <tfoot>
+                    <tr class="table-total-row">
+                      <td class="col-product">Tổng cộng (ảnh chụp)</td>
+                      <td class="num-col">{{ formatQuantity(report.total_remaining) }}</td>
+                      <td class="num-col">{{ formatQuantity(report.total_reserved) }}</td>
+                      <td class="num-col">{{ formatQuantity(report.expiring_soon_qty) }}</td>
+                      <td class="num-col">{{ formatVnd(report.inventory_value) }}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            } @else {
+              <p class="empty-note">Không tìm thấy sản phẩm phù hợp với bộ lọc hiện tại.</p>
+            }
           } @else {
             <p class="empty-note">Chưa có ảnh chụp tồn kho cho ngày {{ report.snapshot_date | date: 'dd/MM/yyyy' }}.</p>
           }

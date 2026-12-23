@@ -40,7 +40,8 @@
 }
 
 .primary-green-btn,
-.secondary-action-btn {
+.secondary-action-btn,
+.refresh-btn {
   height: 40px;
   padding: 0 16px;
   border-radius: var(--radius-md);
@@ -51,6 +52,23 @@
   align-items: center;
   justify-content: center;
   transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.refresh-btn {
+  background-color: var(--color-surface);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border);
+}
+
+.refresh-btn:hover:not(:disabled) {
+  background-color: var(--color-brand-50);
+  border-color: var(--color-brand-600);
+  color: var(--color-brand-700);
+}
+
+.refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .primary-green-btn {
@@ -76,16 +94,27 @@
 /* KPI GRID */
 .kpi-cards-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 16px;
 }
 
 .kpi-card {
+  display: block;
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   padding: 18px 20px;
   box-shadow: var(--shadow-subtle);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.kpi-card-link:hover {
+  border-color: var(--color-brand-600);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
+  text-decoration: none;
 }
 
 .kpi-muted-card {
@@ -138,6 +167,7 @@
   font-weight: 700;
   color: var(--color-text-primary);
   margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
 .unit-text {
@@ -245,26 +275,39 @@
   background-color: var(--color-surface-hover);
 }
 
+.rank-info {
+  min-width: 0;
+  flex: 1;
+}
+
 .item-name {
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .item-meta {
   font-size: 12px;
   color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rank-financial {
   text-align: right;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .item-revenue {
   font-size: 13.5px;
   font-weight: 700;
   color: var(--color-brand-700);
+  font-variant-numeric: tabular-nums;
 }
 
 .item-unit-price {
@@ -344,17 +387,39 @@
   line-height: 1.5;
 }
 
+.chart-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.summary-pill {
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-brand-50);
+  border: 1px solid var(--color-border-light);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.summary-pill strong {
+  color: var(--color-brand-800);
+}
+
 .revenue-chart {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   align-items: end;
   gap: 12px;
-  min-height: 220px;
-  padding: 14px 4px 0;
+  min-height: 230px;
+  padding: 28px 4px 0;
   border-bottom: 1px solid var(--color-border);
 }
 
 .revenue-chart-column {
+  position: relative;
   display: flex;
   min-width: 0;
   height: 100%;
@@ -362,6 +427,38 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.chart-tooltip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  background-color: #1F2933;
+  color: #ffffff;
+  font-size: 11.5px;
+  white-space: nowrap;
+  box-shadow: var(--shadow-dropdown);
+  pointer-events: none;
+}
+
+.chart-tooltip small {
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10.5px;
+}
+
+.revenue-chart-column:hover .chart-tooltip,
+.revenue-chart-column:focus-visible .chart-tooltip {
+  display: flex;
 }
 
 .chart-value {
@@ -369,8 +466,13 @@
   overflow: hidden;
   color: var(--color-text-secondary);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chart-value.is-zero {
+  color: var(--color-text-muted);
 }
 
 .chart-bar-track {
@@ -385,16 +487,52 @@
 
 .chart-bar {
   width: 100%;
-  min-height: 12px;
+  min-height: 4px;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: var(--color-brand-700);
+  transition: height 220ms ease, background-color var(--transition-fast);
+}
+
+.chart-bar.is-zero {
+  min-height: 0;
+  height: 0;
+}
+
+.revenue-chart-column:hover .chart-bar:not(.is-zero),
+.revenue-chart-column:focus-visible .chart-bar:not(.is-zero) {
+  background: var(--color-brand-600);
 }
 
 .chart-date {
   padding-bottom: 8px;
   color: var(--color-text-secondary);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.alert-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.alert-tab-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.alert-tab-btn.active {
+  background-color: var(--color-brand-700);
+  border-color: var(--color-brand-700);
+  color: #ffffff;
 }
 
 .alert-list {
@@ -412,6 +550,15 @@
   border: 1px solid var(--color-border-light);
   border-radius: var(--radius-md);
   background: var(--color-surface-hover);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.alert-row:hover {
+  border-color: var(--color-brand-600);
+  background-color: var(--color-brand-50);
+  text-decoration: none;
 }
 
 .alert-row div {
@@ -437,6 +584,7 @@
   flex-shrink: 0;
   color: var(--color-warning);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .btn-disabled-muted,
@@ -445,9 +593,17 @@
   cursor: not-allowed;
 }
 
-.action-tile:focus-visible {
+.action-tile:focus-visible,
+.primary-green-btn:focus-visible,
+.secondary-action-btn:focus-visible,
+.refresh-btn:focus-visible,
+.view-all-link:focus-visible,
+.kpi-card-link:focus-visible,
+.alert-tab-btn:focus-visible,
+.alert-row:focus-visible,
+.revenue-chart-column:focus-visible {
   outline: 3px solid var(--color-brand-700);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
 .sr-only {

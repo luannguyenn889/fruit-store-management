@@ -20,6 +20,8 @@ import {
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
 
 type ReportTab = 'revenue' | 'top-products' | 'inventory' | 'wastage';
+type InventoryFilter = 'all' | 'expiring' | 'reserved';
+type InventorySortKey = 'product_name' | 'total_remaining' | 'total_reserved' | 'expiring_soon_qty' | 'inventory_value';
 
 @Component({
   selector: 'app-reports',
@@ -66,6 +68,49 @@ export class ReportsComponent implements OnInit {
   topProductsError = signal('');
   inventoryError = signal('');
   wastageError = signal('');
+
+  inventorySearch = signal('');
+  inventoryFilter = signal<InventoryFilter>('all');
+  inventorySortKey = signal<InventorySortKey>('expiring_soon_qty');
+  inventorySortDir = signal<'asc' | 'desc'>('desc');
+
+  isAnyLoading = computed(
+    () =>
+      this.isLoadingRevenue() ||
+      this.isLoadingTopProducts() ||
+      this.isLoadingInventory() ||
+      this.isLoadingWastage()
+  );
+
+  filteredInventoryItems = computed(() => {
+    const raw = this.inventory()?.items ?? [];
+    const keyword = this.inventorySearch().trim().toLowerCase();
+    const filter = this.inventoryFilter();
+    const key = this.inventorySortKey();
+    const factor = this.inventorySortDir() === 'asc' ? 1 : -1;
+
+    const filtered = raw.filter(item => {
+      if (keyword && !item.product_name.toLowerCase().includes(keyword)) {
+        return false;
+      }
+      if (filter === 'expiring' && (Number(item.expiring_soon_qty) || 0) <= 0) {
+        return false;
+      }
+      if (filter === 'reserved' && (Number(item.total_reserved) || 0) <= 0) {
+        return false;
+      }
+      return true;
+    });
+
+    return [...filtered].sort((a, b) => {
+      if (key === 'product_name') {
+        return a.product_name.localeCompare(b.product_name, 'vi') * factor;
+      }
+      return ((Number(a[key]) || 0) - (Number(b[key]) || 0)) * factor;
+    });
+  });
+
+  hasExpiringTotal = computed(() => (Number(this.inventory()?.expiring_soon_qty) || 0) > 0);
 
   constructor(
     public authService: AuthService,
@@ -211,9 +256,81 @@ export class ReportsComponent implements OnInit {
     });
   }
 
+  applyQuickRange(range: '7d' | '30d' | 'month'): void {
+    const end = new Date();
+    let start: Date;
+    if (range === '7d') {
+      start = new Date(end);
+      start.setDate(end.getDate() - 6);
+    } else if (range === '30d') {
+      start = new Date(end);
+      start.setDate(end.getDate() - 29);
+    } else {
+      start = new Date(end.getFullYear(), end.getMonth(), 1);
+    }
+    this.fromDate.set(this.toDateInputValue(start));
+    this.toDate.set(this.toDateInputValue(end));
+    this.loadReports();
+  }
+
+  onInventorySearchInput(event: Event): void {
+    const input = event.target;
+    if (input instanceof HTMLInputElement) {
+      this.inventorySearch.set(input.value);
+    }
+  }
+
+  sortInventoryBy(key: InventorySortKey): void {
+    if (this.inventorySortKey() === key) {
+      this.inventorySortDir.update(dir => (dir === 'asc' ? 'desc' : 'asc'));
+    } else {
+      this.inventorySortKey.set(key);
+      this.inventorySortDir.set(key === 'product_name' ? 'asc' : 'desc');
+    }
+  }
+
+  getInventoryAriaSort(key: InventorySortKey): 'ascending' | 'descending' | 'none' {
+    if (this.inventorySortKey() !== key) {
+      return 'none';
+    }
+    return this.inventorySortDir() === 'asc' ? 'ascending' : 'descending';
+  }
+
+  isPositive(value: string | number | null | undefined): boolean {
+    const num = Number(value ?? 0);
+    return Number.isFinite(num) && num > 0;
+  }
+
+  exportInventoryCsv(): void {
+    const items = this.filteredInventoryItems();
+    const snapshot = this.inventory()?.snapshot_date ?? this.today();
+    if (!items.length) {
+      return;
+    }
+    const escape = (val: string | number): string => `"${String(val).replace(/"/g, '""')}"`;
+    const header = ['San pham', 'Ton hien co', 'Dang giu', 'Sap het han', 'Gia tri ton (VND)'].join(',');
+    const rows = items.map(item =>
+      [
+        escape(item.product_name),
+        Number(item.total_remaining) || 0,
+        Number(item.total_reserved) || 0,
+        Number(item.expiring_soon_qty) || 0,
+        Math.round(Number(item.inventory_value) || 0)
+      ].join(',')
+    );
+    const csv = `\uFEFF${[header, ...rows].join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `bao-cao-ton-kho-${snapshot}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   formatVnd(value: string | number | null | undefined): string {
     const amount = Number(value ?? 0);
-    return Number.isFinite(amount) ? `${Math.round(amount).toLocaleString('vi-VN')} đ` : '—';
+    return Number.isFinite(amount) ? `${Math.round(amount).toLocaleString('vi-VN')} ₫` : '—';
   }
 
   /** Định dạng số tiền rút gọn trên cột biểu đồ (`3,1 tr`, `450k`) */
@@ -226,7 +343,7 @@ export class ReportsComponent implements OnInit {
     if (Math.abs(amount) >= 1_000) {
       return `${Math.round(amount / 1_000).toLocaleString('vi-VN')}k`;
     }
-    return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
+    return `${Math.round(amount).toLocaleString('vi-VN')} ₫`;
   }
 
   formatQuantity(value: string | number | null | undefined): string {
