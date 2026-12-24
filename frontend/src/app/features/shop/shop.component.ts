@@ -25,6 +25,10 @@ import {
   CouponValidateResponse
 } from '../../core/services/coupon.service';
 import {
+  CouponRecommendation,
+  PromotionWalletService
+} from '../../core/services/promotion-wallet.service';
+import {
   CustomerLoyaltySummary,
   LoyaltyService
 } from '../../core/services/loyalty.service';
@@ -105,6 +109,8 @@ export class ShopComponent implements OnInit {
   // Khuyến mãi (Coupon) & Khách hàng thân thiết (Loyalty) tại Checkout ONLINE
   myLoyalty = signal<CustomerLoyaltySummary | null>(null);
   availableCoupons = signal<Coupon[]>([]);
+  publicPromotions = signal<Coupon[]>([]);
+  promoBannerDismissed = signal(false);
   couponCodeInput = signal('');
   appliedCouponCode = signal<string | null>(null);
   pointsToRedeem = signal(0);
@@ -118,6 +124,36 @@ export class ShopComponent implements OnInit {
     return this.cartSubtotal();
   });
 
+  readonly bannerPromotions = computed(() =>
+    this.availableCoupons().length > 0 ? this.availableCoupons() : this.publicPromotions()
+  );
+  readonly featuredBannerCoupon = computed<Coupon | null>(() => {
+    const list = this.bannerPromotions();
+    if (list.length === 0) return null;
+    const flash = list.find(c => this.walletService.isFlashSale(c));
+    return flash ?? list[0];
+  });
+  readonly rankedCouponRecommendations = computed<CouponRecommendation[]>(() => {
+    const list = this.availableCoupons();
+    if (list.length === 0) return [];
+    const productIds = new Set(this.cart().map(line => line.product.id));
+    const loyalty = this.myLoyalty();
+    return this.walletService.rankCouponsForCart(
+      list,
+      this.cartSubtotal(),
+      productIds,
+      0,
+      loyalty?.tier ?? null,
+      !!loyalty?.is_loyalty_member
+    );
+  });
+  readonly bestCouponRecommendation = computed<CouponRecommendation | null>(() => {
+    const best = this.rankedCouponRecommendations().find(
+      rec => rec.eligible && rec.estimatedDiscount > 0
+    );
+    return best ?? null;
+  });
+
   private catalogService = inject(CatalogService);
   private inventoryService = inject(InventoryService);
   private route = inject(ActivatedRoute);
@@ -126,6 +162,7 @@ export class ShopComponent implements OnInit {
   private authService = inject(AuthService);
   private orderService = inject(OrderService);
   private couponService = inject(CouponService);
+  readonly walletService = inject(PromotionWalletService);
   private loyaltyService = inject(LoyaltyService);
   private paymentService = inject(PaymentService);
   private toastService = inject(ToastService);
@@ -159,6 +196,7 @@ export class ShopComponent implements OnInit {
     this.restoreActiveOrder();
     this.loadPublicStock();
     this.loadCategories();
+    this.loadShopPromotionsBanner();
     this.cartBadgeService.openCheckout$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.goToCheckout());
@@ -440,6 +478,34 @@ export class ShopComponent implements OnInit {
     this.loadCheckoutLoyaltyAndCoupons();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     this.focusAfterRender('#shop-cart .checkout-button');
+  }
+
+  loadShopPromotionsBanner(): void {
+    const source$ = this.isCustomer()
+      ? this.couponService.getAvailableCoupons('ONLINE')
+      : this.couponService.getPublicCoupons('ONLINE');
+    source$.subscribe({
+      next: list => {
+        this.publicPromotions.set(list);
+        if (this.isCustomer()) {
+          this.availableCoupons.set(list);
+        }
+      },
+      error: () => {}
+    });
+  }
+
+  saveBannerCoupon(code: string): void {
+    const saved = this.walletService.toggleSave(code);
+    if (saved) {
+      this.toastService.success(`Đã lưu mã ${code} vào Kho Voucher cá nhân.`);
+    } else {
+      this.toastService.info(`Đã bỏ lưu mã ${code}.`);
+    }
+  }
+
+  dismissPromoBanner(): void {
+    this.promoBannerDismissed.set(true);
   }
 
   loadCheckoutLoyaltyAndCoupons(): void {

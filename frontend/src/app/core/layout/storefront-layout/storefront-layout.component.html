@@ -35,6 +35,13 @@
           >
             Cửa hàng
           </a>
+          <a
+            routerLink="/promotions"
+            routerLinkActive="active"
+            class="sf-nav-link"
+          >
+            Ưu đãi
+          </a>
           @if (isLoggedIn()) {
             <a
               routerLink="/profile"
@@ -56,6 +63,72 @@
       </div>
 
       <div class="sf-right">
+        <div class="sf-notif-wrap">
+          <button
+            type="button"
+            class="sf-cart-btn sf-notif-btn"
+            (click)="toggleNotifications()"
+            [attr.aria-expanded]="isNotifOpen()"
+            aria-label="Mở hộp thông báo khuyến mãi"
+            title="Thông báo ưu đãi & voucher"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            @if (notificationService.unreadCount() > 0) {
+              <span class="sf-cart-badge sf-notif-badge">
+                {{ notificationService.unreadCount() > 9 ? '9+' : notificationService.unreadCount() }}
+              </span>
+            }
+          </button>
+
+          @if (isNotifOpen()) {
+            <section class="sf-notif-panel" aria-label="Thông báo khuyến mãi">
+              <header class="sf-notif-head">
+                <strong>Thông báo ưu đãi</strong>
+                @if (notificationService.unreadCount() > 0) {
+                  <button type="button" class="sf-notif-mark-all" (click)="markAllNotificationsRead()">
+                    Đọc tất cả
+                  </button>
+                }
+              </header>
+
+              <div class="sf-notif-list">
+                @if (notificationService.isLoading() && notificationService.notifications().length === 0) {
+                  <p class="sf-notif-empty">Đang cập nhật thông báo...</p>
+                } @else if (notificationService.notifications().length === 0) {
+                  <p class="sf-notif-empty">Chưa có thông báo khuyến mãi mới.</p>
+                } @else {
+                  @for (item of notificationService.notifications(); track item.id) {
+                    <button
+                      type="button"
+                      class="sf-notif-item"
+                      [class.unread]="!item.read"
+                      (click)="openNotification(item)"
+                    >
+                      <div class="sf-notif-item-top">
+                        <span class="sf-notif-pill" [class.urgent]="item.urgent" [class.bday]="item.kind === 'birthday'" [class.vip]="item.kind === 'vip'">
+                          {{ item.badgeText }}
+                        </span>
+                        @if (!item.read) {
+                          <span class="sf-notif-dot" aria-label="Chưa đọc"></span>
+                        }
+                      </div>
+                      <strong class="sf-notif-title">{{ item.title }}</strong>
+                      <span class="sf-notif-msg">{{ item.message }}</span>
+                    </button>
+                  }
+                }
+              </div>
+
+              <footer class="sf-notif-foot">
+                <a routerLink="/promotions" (click)="isNotifOpen.set(false)">Xem tất cả ưu đãi →</a>
+              </footer>
+            </section>
+          }
+        </div>
+
         <button
           type="button"
           class="sf-cart-btn"
@@ -128,6 +201,14 @@
           >
             Cửa hàng
           </a>
+          <a
+            routerLink="/promotions"
+            routerLinkActive="active"
+            (click)="closeMobileMenu()"
+            class="sf-mobile-link"
+          >
+            Ưu đãi &amp; Săn mã
+          </a>
           @if (isLoggedIn()) {
             <a
               routerLink="/profile"
@@ -171,7 +252,7 @@
 
   <footer class="sf-footer">
     <div class="sf-footer-inner">
-      <span>© 2024 Fresh Orchard — Hệ thống trái cây tươi chuẩn nguồn gốc</span>
+      <span>© 2026 Fresh Orchard — Hệ thống trái cây tươi chuẩn nguồn gốc</span>
       <span class="sf-footer-note">Sản phẩm &amp; giá bán cập nhật trực tiếp từ Catalog Service</span>
     </div>
   </footer>

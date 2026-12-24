@@ -26,6 +26,7 @@ import { CustomersComponent } from './features/customers/customers.component';
 import { ReportsComponent } from './features/reports/reports.component';
 import { LandingComponent } from './features/landing/landing.component';
 import { ShopComponent } from './features/shop/shop.component';
+import { PromotionsComponent } from './features/promotions/promotions.component';
 import { CustomerProfileComponent } from './features/profile/customer-profile.component';
 import { authGuard, homeRedirectGuard } from './core/guards/auth.guard';
 import { roleGuard } from './core/guards/role.guard';
@@ -38,6 +39,7 @@ export const routes: Routes = [
   { path: 'forgot-password', component: ForgotPasswordComponent },
   { path: 'reset-password', component: ResetPasswordComponent },
   { path: 'shop', component: ShopComponent },
+  { path: 'promotions', component: PromotionsComponent },
   { path: 'profile', component: CustomerProfileComponent, canActivate: [authGuard] },
   {
     path: 'dashboard',

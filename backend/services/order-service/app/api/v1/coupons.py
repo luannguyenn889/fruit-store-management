@@ -49,6 +49,27 @@ def _extract_request_id(request: Request) -> Optional[str]:
 # 1. CÁC ENDPOINT TĨNH (ĐĂNG KÝ TRƯỚC /{coupon_id})
 # =============================================================================
 @router.get(
+    "/public",
+    response_model=List[CouponResponse],
+    summary="Danh sách mã khuyến mãi công khai đang hiệu lực (dành cho /promotions & AI Chatbot)",
+)
+async def list_public_coupons(
+    channel: str = Query(default="ONLINE", description="Kênh mua hàng: ONLINE hoặc POS"),
+    discount_type: Optional[str] = Query(
+        default=None,
+        description="Lọc loại giảm giá: PERCENT, FIXED_AMOUNT, FREESHIP, COMBO",
+    ),
+    session: AsyncSession = Depends(get_db),
+) -> List[CouponResponse]:
+    """Lấy các chương trình khuyến mãi công khai đang diễn ra, không yêu cầu đăng nhập."""
+    service = CouponService(session)
+    return await service.list_public_coupons(
+        channel=channel,
+        discount_type=discount_type,
+    )
+
+
+@router.get(
     "/available",
     response_model=List[CouponResponse],
     summary="Danh sách mã khuyến mãi khả dụng cho khách hàng hiện tại (kèm voucher sinh nhật)",

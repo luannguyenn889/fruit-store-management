@@ -2115,3 +2115,141 @@
   font-size: 12px;
   color: var(--color-brand-700);
 }
+
+/* =============================================================================
+   PROMOTIONS BANNER STRIP & SMART CHECKOUT RECOMMENDATION
+   ============================================================================= */
+.shop-promo-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--color-brand-50);
+  border: 1px solid var(--color-brand-100);
+  border-left: 4px solid var(--color-brand-700);
+  border-radius: var(--radius-lg);
+  padding: 10px 16px;
+  margin-bottom: 16px;
+}
+
+.shop-promo-strip-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--color-text-primary);
+}
+
+.shop-promo-pill {
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+}
+
+.shop-promo-text {
+  color: var(--color-text-secondary);
+}
+
+.shop-promo-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.shop-promo-save-btn {
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-brand-700);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.shop-promo-save-btn.saved {
+  background: var(--color-brand-100);
+  color: var(--color-brand-800);
+  border: 1px solid var(--color-brand-600);
+}
+
+.shop-promo-link {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-brand-700);
+  white-space: nowrap;
+}
+
+.shop-promo-close {
+  font-size: 18px;
+  line-height: 1;
+  color: var(--color-text-muted);
+  padding: 0 4px;
+}
+
+.best-voucher-banner {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-success-bg);
+  border: 1px solid var(--color-brand-600);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.best-voucher-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--color-brand-800);
+  background: var(--color-surface);
+  border: 1px solid var(--color-brand-100);
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  margin-right: 6px;
+}
+
+.best-voucher-save {
+  display: block;
+  font-size: 12px;
+  color: var(--color-success);
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.best-voucher-apply-btn {
+  padding: 5px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--color-brand-700);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.voucher-quick-chip.recommended {
+  border-color: var(--color-brand-600);
+  background: var(--color-success-bg);
+}
+
+.voucher-quick-chip.ineligible {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.voucher-quick-chip .chip-discount {
+  color: var(--color-success);
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.voucher-quick-chip .chip-reason {
+  color: var(--color-text-muted);
+  margin-left: 4px;
+}

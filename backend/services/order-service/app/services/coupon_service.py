@@ -334,8 +334,29 @@ class CouponService:
         }
 
     # =========================================================================
-    # 2. DANH SÁCH MÃ KHẢ DỤNG CHO KHÁCH HÀNG / POS
+    # 2. DANH SÁCH MÃ KHẢ DỤNG CHO KHÁCH HÀNG / POS & KHUYẾN MÃI CÔNG KHAI
     # =========================================================================
+    async def list_public_coupons(
+        self,
+        *,
+        channel: str = "ONLINE",
+        discount_type: Optional[str] = None,
+    ) -> List[CouponResponse]:
+        """
+        Trả về các mã khuyến mãi công khai (`target_customer_id IS NULL`) đang hiệu lực
+        và còn lượt sử dụng. Dùng cho trang `/promotions`, banner `/shop` và AI Chatbot.
+        """
+        now = _utc_now()
+        candidates = await self.repo.list_active_window_coupons(
+            now=now,
+            channel=channel,
+            customer_id=None,
+        )
+        if discount_type:
+            target_type = discount_type.strip().upper()
+            candidates = [c for c in candidates if c.discount_type == target_type]
+        return [self._to_coupon_response(c) for c in candidates]
+
     async def list_available_coupons(
         self,
         *,

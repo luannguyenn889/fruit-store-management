@@ -702,6 +702,69 @@
   justify-content: flex-end;
 }
 
+.wallet-sub {
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+}
+
+.wallet-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.wallet-tabs button {
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.wallet-tabs button.active {
+  background: var(--color-brand-700);
+  border-color: var(--color-brand-700);
+  color: #fff;
+}
+
+.voucher-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.voucher-tag.expiring {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.voucher-foot-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.voucher-use-btn {
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-brand-700);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.voucher-use-btn:hover {
+  background: var(--color-brand-800);
+  color: #fff;
+  text-decoration: none;
+}
+
 @media (max-width: 768px) {
   .profile-header-card {
     flex-direction: column;

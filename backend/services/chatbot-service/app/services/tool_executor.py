@@ -8,6 +8,7 @@ from app.core.config import settings
 from app.schemas.chat import RecommendedProduct
 from app.services.catalog_tools import CatalogTools
 from app.services.inventory_tools import InventoryTools, normalize_vi_text
+from app.services.promotion_tools import PromotionTools
 from app.services.tool_contracts import INTERNAL_INVENTORY_ROLES, INVENTORY_TOOLS, TOOL_ARGUMENTS
 from app.services.tool_http import ToolDataError, ToolHttp, get_shared_http_client
 
@@ -23,6 +24,7 @@ class ToolExecutor:
         http = ToolHttp(self._internal_headers(), get_shared_http_client)
         self.catalog = CatalogTools(http, self._upsert_product_card)
         self.inventory = InventoryTools(http, self.catalog, self._upsert_product_card)
+        self.promotions = PromotionTools(http)
 
     @property
     def recommended_products(self) -> List[RecommendedProduct]:
@@ -96,7 +98,12 @@ class ToolExecutor:
                 issue["loc"][0] for issue in exc.errors() if issue["loc"] and issue["loc"][0] in schema.model_fields
             })
             return {"error": "INVALID_TOOL_ARGUMENTS", "fields": fields}
-        source = self.inventory if internal or name == "check_stock" else self.catalog
+        if name == "get_active_promotions":
+            source: Any = self.promotions
+        elif internal or name == "check_stock":
+            source = self.inventory
+        else:
+            source = self.catalog
         try:
             return await getattr(source, name)(**arguments)
         except ToolDataError as exc:

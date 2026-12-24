@@ -60,12 +60,18 @@ class StockMovements(ToolArguments):
     limit: InventoryLimit = 15
 
 
+class ActivePromotions(ToolArguments):
+    channel: Literal["ONLINE", "POS"] = "ONLINE"
+    discount_type: Literal["PERCENT", "FIXED_AMOUNT", "FREESHIP", "COMBO"] | None = None
+
+
 TOOL_ARGUMENTS: dict[str, type[ToolArguments]] = {
     "list_categories": ToolArguments,
     "search_products": ProductSearch,
     "get_product_detail": ProductId,
     "get_price_history": ProductId,
     "check_stock": StockSearch,
+    "get_active_promotions": ActivePromotions,
     "get_expiring_lots": ExpiringLots,
     "get_low_stock_products": LowStock,
     "list_lots": ListLots,

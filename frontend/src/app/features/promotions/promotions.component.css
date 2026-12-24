@@ -1,0 +1,794 @@
+/* =============================================================================
+   MODULE: features/promotions/promotions.component.css
+   NHIỆM VỤ: Định kiểu Trang Ưu đãi (/promotions) theo chuẩn ui-ux-pro-max (Flat
+             Design, Ticket Voucher stub, high-contrast Fresh Orchard tokens).
+   ============================================================================= */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* =============================================================================
+   HERO BANNER
+   ============================================================================= */
+.promo-hero {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-top: 4px solid var(--color-brand-700);
+  border-radius: var(--radius-xl);
+  padding: 28px;
+  margin-bottom: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(260px, 1fr);
+  gap: 24px;
+  align-items: center;
+  box-shadow: var(--shadow-subtle);
+}
+
+.promo-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-brand-800);
+  background: var(--color-brand-50);
+  border: 1px solid var(--color-brand-100);
+  border-radius: var(--radius-full);
+  padding: 4px 12px;
+  margin-bottom: 12px;
+  white-space: nowrap;
+}
+
+.promo-eyebrow svg {
+  width: 13px;
+  height: 13px;
+}
+
+.promo-title {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  margin-bottom: 8px;
+}
+
+.promo-subtitle {
+  color: var(--color-text-secondary);
+  font-size: 14.5px;
+  max-width: 540px;
+  margin-bottom: 18px;
+}
+
+.promo-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.promo-btn-primary,
+.promo-btn-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 18px;
+  border-radius: var(--radius-md);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.promo-btn-primary svg,
+.promo-btn-outline svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.promo-btn-primary {
+  background: var(--color-brand-700);
+  color: #fff;
+  border: 1px solid var(--color-brand-700);
+}
+
+.promo-btn-primary:hover {
+  background: var(--color-brand-800);
+  border-color: var(--color-brand-800);
+  color: #fff;
+  text-decoration: none;
+}
+
+.promo-btn-outline {
+  background: var(--color-surface);
+  color: var(--color-brand-800);
+  border: 1px solid var(--color-brand-600);
+}
+
+.promo-btn-outline:hover {
+  background: var(--color-brand-50);
+  text-decoration: none;
+}
+
+/* INTERACTIVE HERO STATS */
+.promo-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.stat-pill {
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.stat-pill:hover {
+  border-color: var(--color-brand-600);
+  background: var(--color-surface-hover);
+}
+
+.stat-pill.active {
+  border-color: var(--color-brand-700);
+  background: var(--color-brand-50);
+}
+
+.stat-pill.flash .stat-num {
+  color: #b45309;
+}
+
+.stat-pill.saved {
+  background: var(--color-brand-50);
+  border-color: var(--color-brand-100);
+}
+
+.stat-num {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--color-brand-800);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  margin-top: 4px;
+  white-space: nowrap;
+}
+
+/* =============================================================================
+   TOOLBAR: TABS + SEARCH + SORT
+   ============================================================================= */
+.promo-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.promo-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.promo-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.promo-tabs button:hover {
+  border-color: var(--color-brand-600);
+  color: var(--color-brand-800);
+}
+
+.promo-tabs button.active {
+  background: var(--color-brand-700);
+  border-color: var(--color-brand-700);
+  color: #fff;
+}
+
+.tab-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.promo-tabs button.active .tab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.promo-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.promo-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.promo-search-wrap svg {
+  position: absolute;
+  left: 11px;
+  width: 15px;
+  height: 15px;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.promo-search-input {
+  height: 38px;
+  width: 220px;
+  padding: 0 30px 0 34px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.promo-search-input::-webkit-search-cancel-button,
+.promo-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.promo-search-input:focus {
+  border-color: var(--color-brand-600);
+}
+
+.promo-search-clear {
+  position: absolute;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.promo-search-clear:hover {
+  background: var(--color-bg);
+  color: var(--color-text-primary);
+}
+
+.promo-sort-select {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* =============================================================================
+   SECTIONS
+   ============================================================================= */
+.promo-section {
+  margin-bottom: 30px;
+}
+
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.section-head h2 {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.section-title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.title-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.title-icon.flash {
+  background: var(--color-warning-bg);
+  color: #b45309;
+}
+
+.section-head p {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+}
+
+.section-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-brand-700);
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.section-link svg {
+  width: 14px;
+  height: 14px;
+}
+
+.section-link:hover {
+  background: var(--color-brand-50);
+  color: var(--color-brand-800);
+}
+
+/* =============================================================================
+   TICKET VOUCHER CARD GRID
+   ============================================================================= */
+.voucher-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 16px;
+}
+
+.voucher-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-left: 4px solid var(--color-brand-700);
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  position: relative;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.voucher-card:hover {
+  border-color: var(--color-brand-600);
+  background: var(--color-surface-hover);
+}
+
+.voucher-card[data-tone='flash'] {
+  border-left-color: #d97706;
+}
+
+.voucher-card[data-tone='combo'] {
+  border-left-color: var(--color-success);
+}
+
+.voucher-card[data-tone='vip'] {
+  border-left-color: var(--color-info);
+}
+
+.voucher-card[data-tone='bday'] {
+  border-left-color: var(--color-danger);
+}
+
+.voucher-card[data-tone='freeship'] {
+  border-left-color: var(--color-brand-600);
+}
+
+.vc-body {
+  padding: 18px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+}
+
+.vc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.vc-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  white-space: nowrap;
+  background: var(--color-brand-50);
+  color: var(--color-brand-800);
+}
+
+.vc-badge[data-tone='flash'] {
+  background: var(--color-warning-bg);
+  color: #92400e;
+}
+
+.vc-badge[data-tone='bday'] {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.vc-badge[data-tone='vip'] {
+  background: var(--color-info-bg);
+  color: var(--color-info);
+}
+
+.vc-badge[data-tone='combo'] {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.vc-expiry {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.vc-expiry.urgent {
+  color: var(--color-danger);
+  font-weight: 700;
+}
+
+.vc-value {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--color-brand-800);
+  font-variant-numeric: tabular-nums;
+}
+
+.voucher-card[data-tone='flash'] .vc-value {
+  color: #92400e;
+}
+
+.voucher-card[data-tone='vip'] .vc-value {
+  color: #1e40af;
+}
+
+.vc-name {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  line-height: 1.35;
+}
+
+.vc-desc {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.vc-note {
+  font-size: 12.5px;
+  color: var(--color-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.vc-progress-wrap {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.vc-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  margin-bottom: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vc-progress-bar {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-border-light);
+  overflow: hidden;
+}
+
+.vc-progress-fill {
+  height: 100%;
+  background: #d97706;
+  border-radius: var(--radius-full);
+}
+
+/* TICKET PERFORATION DIVIDER */
+.vc-perforation {
+  position: relative;
+  border-top: 1px dashed var(--color-border);
+  margin: 0 14px;
+}
+
+.vc-perforation::before,
+.vc-perforation::after {
+  content: '';
+  position: absolute;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.vc-perforation::before {
+  left: -22px;
+  border-left-color: transparent;
+}
+
+.vc-perforation::after {
+  right: -22px;
+  border-right-color: transparent;
+}
+
+.vc-foot {
+  padding: 12px 18px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vc-code-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--color-brand-600);
+  background: var(--color-brand-50);
+  color: var(--color-brand-800);
+  font-weight: 700;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.vc-code-chip:hover {
+  background: var(--color-brand-100);
+}
+
+.vc-copy-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.vc-copy-state svg {
+  width: 13px;
+  height: 13px;
+}
+
+.vc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vc-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-brand-700);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.vc-save-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.vc-save-btn:hover {
+  background: var(--color-brand-800);
+}
+
+.vc-save-btn.saved {
+  background: var(--color-brand-100);
+  color: var(--color-brand-800);
+  border: 1px solid var(--color-brand-600);
+}
+
+.vc-use-link {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-brand-700);
+  white-space: nowrap;
+}
+
+/* =============================================================================
+   CARD SKELETON LOADER (MATCHES VOUCHER GRID TO PREVENT CLS)
+   ============================================================================= */
+@keyframes sk-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.48; }
+}
+
+.voucher-skeleton-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: sk-pulse 1.3s ease-in-out infinite;
+}
+
+.sk-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.sk-pill,
+.sk-date,
+.sk-title,
+.sk-line,
+.sk-btn {
+  background: var(--color-border-light);
+  border-radius: var(--radius-sm);
+}
+
+.sk-pill { width: 82px; height: 22px; border-radius: var(--radius-full); }
+.sk-date { width: 96px; height: 14px; }
+.sk-title { width: 68%; height: 24px; }
+.sk-line { width: 100%; height: 14px; }
+.sk-line.short { width: 58%; }
+.sk-divider { border-top: 1px dashed var(--color-border); margin: 4px 0; }
+.sk-btn { width: 112px; height: 30px; }
+.sk-btn.sm { width: 78px; }
+
+/* =============================================================================
+   EMPTY & ERROR STATES
+   ============================================================================= */
+.promo-error,
+.promo-empty {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 36px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.promo-empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--color-brand-50);
+  color: var(--color-brand-700);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.promo-empty-icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.promo-empty p {
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.promo-empty span {
+  font-size: 13.5px;
+  color: var(--color-text-secondary);
+  max-width: 460px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voucher-skeleton-card {
+    animation: none;
+  }
+  .promo-btn-primary,
+  .promo-btn-outline,
+  .stat-pill,
+  .promo-tabs button,
+  .voucher-card,
+  .vc-code-chip,
+  .vc-save-btn {
+    transition: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .promo-hero {
+    grid-template-columns: 1fr;
+    padding: 20px;
+  }
+
+  .promo-title {
+    font-size: 22px;
+  }
+
+  .promo-controls {
+    width: 100%;
+  }
+
+  .promo-search-wrap {
+    flex: 1;
+  }
+
+  .promo-search-input {
+    width: 100%;
+  }
+}

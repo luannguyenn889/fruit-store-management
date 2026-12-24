@@ -1,0 +1,372 @@
+<!-- ==========================================================================
+     MODULE: features/promotions/promotions.component.html
+     NHIỆM VỤ: Trang Ưu đãi & Săn mã khuyến mãi (/promotions) theo chuẩn ui-ux-pro-max.
+     ========================================================================== -->
+
+<app-storefront-layout>
+  <!-- HERO BANNER -->
+  <section class="promo-hero">
+    <div class="promo-hero-copy">
+      <span class="promo-eyebrow">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+          <line x1="7" y1="7" x2="7.01" y2="7"/>
+        </svg>
+        Fresh Orchard · Trung tâm ưu đãi
+      </span>
+      <h1 class="promo-title">Săn Flash Sale theo mùa &amp; Combo trái cây tươi</h1>
+      <p class="promo-subtitle">
+        Lưu mã về ví cá nhân để hệ thống tự lọc và đề xuất mã giảm sâu nhất ngay tại bước Giỏ hàng &amp; Thanh toán.
+      </p>
+      <div class="promo-hero-actions">
+        <a routerLink="/shop" class="promo-btn-primary">
+          Mua sắm ngay
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="5" y1="12" x2="19" y2="12"/>
+            <polyline points="12 5 19 12 12 19"/>
+          </svg>
+        </a>
+        <a
+          [routerLink]="isLoggedIn() ? '/profile' : '/login'"
+          [fragment]="isLoggedIn() ? 'voucher-wallet' : undefined"
+          class="promo-btn-outline"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+          </svg>
+          Kho Voucher ({{ walletService.savedCount() }})
+        </a>
+      </div>
+    </div>
+
+    <div class="promo-stats" aria-label="Thống kê nhanh khuyến mãi">
+      <button type="button" class="stat-pill" [class.active]="activeTab() === 'all'" (click)="setTab('all')">
+        <span class="stat-num">{{ isLoading() ? '–' : coupons().length }}</span>
+        <span class="stat-label">Mã đang mở</span>
+      </button>
+      <button type="button" class="stat-pill flash" [class.active]="activeTab() === 'flash'" (click)="setTab('flash')">
+        <span class="stat-num">{{ isLoading() ? '–' : flashSaleCoupons().length }}</span>
+        <span class="stat-label">Flash Sale</span>
+      </button>
+      <button type="button" class="stat-pill combo" [class.active]="activeTab() === 'combo'" (click)="setTab('combo')">
+        <span class="stat-num">{{ isLoading() ? '–' : comboCoupons().length }}</span>
+        <span class="stat-label">Combo / Cận date</span>
+      </button>
+      <button type="button" class="stat-pill saved" [class.active]="activeTab() === 'saved'" (click)="setTab('saved')">
+        <span class="stat-num">{{ walletService.savedCount() }}</span>
+        <span class="stat-label">Đã lưu</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- THANH LỌC TAB + TÌM KIẾM + SẮP XẾP -->
+  <section class="promo-toolbar" aria-label="Bộ lọc và tìm kiếm ưu đãi">
+    <nav class="promo-tabs" role="tablist" aria-label="Phân loại ưu đãi">
+      <button type="button" role="tab" [attr.aria-selected]="activeTab() === 'all'" [class.active]="activeTab() === 'all'" (click)="setTab('all')">
+        Tất cả <span class="tab-count">{{ isLoading() ? '–' : coupons().length }}</span>
+      </button>
+      <button type="button" role="tab" [attr.aria-selected]="activeTab() === 'flash'" [class.active]="activeTab() === 'flash'" (click)="setTab('flash')">
+        Flash Sale <span class="tab-count">{{ isLoading() ? '–' : flashSaleCoupons().length }}</span>
+      </button>
+      <button type="button" role="tab" [attr.aria-selected]="activeTab() === 'combo'" [class.active]="activeTab() === 'combo'" (click)="setTab('combo')">
+        Combo &amp; Cận date <span class="tab-count">{{ isLoading() ? '–' : comboCoupons().length }}</span>
+      </button>
+      <button type="button" role="tab" [attr.aria-selected]="activeTab() === 'freeship'" [class.active]="activeTab() === 'freeship'" (click)="setTab('freeship')">
+        Freeship <span class="tab-count">{{ isLoading() ? '–' : freeshipCoupons().length }}</span>
+      </button>
+      <button type="button" role="tab" [attr.aria-selected]="activeTab() === 'vip'" [class.active]="activeTab() === 'vip'" (click)="setTab('vip')">
+        VIP &amp; Cá nhân <span class="tab-count">{{ isLoading() ? '–' : vipCoupons().length }}</span>
+      </button>
+      <button type="button" role="tab" [attr.aria-selected]="activeTab() === 'saved'" [class.active]="activeTab() === 'saved'" (click)="setTab('saved')">
+        Đã lưu <span class="tab-count">{{ walletService.savedCount() }}</span>
+      </button>
+    </nav>
+
+    <div class="promo-controls">
+      <div class="promo-search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input
+          type="search"
+          [ngModel]="searchTerm()"
+          (ngModelChange)="searchTerm.set($event)"
+          placeholder="Tìm mã hoặc tên ưu đãi..."
+          aria-label="Tìm kiếm mã khuyến mãi"
+          class="promo-search-input"
+        />
+        @if (searchTerm()) {
+          <button type="button" class="promo-search-clear" aria-label="Xóa từ khóa" (click)="clearSearch()">×</button>
+        }
+      </div>
+
+      <label class="promo-sort-wrap">
+        <span class="sr-only">Sắp xếp ưu đãi</span>
+        <select [value]="sortBy()" (change)="updateSort($any($event.target).value)" class="promo-sort-select" aria-label="Sắp xếp ưu đãi">
+          <option value="recommended">Đề xuất</option>
+          <option value="expiring">Sắp hết hạn</option>
+          <option value="min_order">Đơn tối thiểu thấp</option>
+          <option value="scarcity">Còn ít lượt nhất</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <!-- CARD SKELETON KHI ĐANG TẢI -->
+  @if (isLoading()) {
+    <div class="promo-section" aria-busy="true" aria-label="Đang tải danh sách ưu đãi">
+      <div class="voucher-grid">
+        @for (slot of skeletonSlots; track slot) {
+          <div class="voucher-skeleton-card">
+            <div class="sk-row">
+              <div class="sk-pill"></div>
+              <div class="sk-date"></div>
+            </div>
+            <div class="sk-title"></div>
+            <div class="sk-line"></div>
+            <div class="sk-line short"></div>
+            <div class="sk-divider"></div>
+            <div class="sk-row">
+              <div class="sk-btn"></div>
+              <div class="sk-btn sm"></div>
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+  } @else if (loadError()) {
+    <div class="promo-error" role="alert">
+      <p>{{ loadError() }}</p>
+      <button type="button" class="promo-btn-primary" (click)="loadPromotions(true)">Thử tải lại</button>
+    </div>
+  } @else {
+    <!-- DẢI FLASH SALE THEO MÙA (KHÔNG LẶP LẠI Ở LƯỚI DƯỚI) -->
+    @if (showFeaturedFlashStrip()) {
+      <section class="promo-section" aria-labelledby="flash-sale-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="flash-sale-heading" class="section-title-with-icon">
+              <span class="title-icon flash" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                </svg>
+              </span>
+              Flash Sale theo mùa
+            </h2>
+            <p>Ưu đãi giảm sâu có giới hạn số lượng và thời gian — nhanh tay lưu mã ngay.</p>
+          </div>
+          <button type="button" class="section-link" (click)="setTab('flash')">
+            Xem tất cả ({{ flashSaleCoupons().length }}) →
+          </button>
+        </div>
+        <div class="voucher-grid">
+          @for (c of featuredFlashStripItems(); track c.id) {
+            <article class="voucher-card" [attr.data-tone]="getCardTone(c)">
+              <div class="vc-body">
+                <div class="vc-top">
+                  <span class="vc-badge" [attr.data-tone]="getCardTone(c)">{{ formatTypeBadge(c) }}</span>
+                  @if (walletService.isExpiringSoon(c, 7)) {
+                    <span class="vc-expiry urgent">Còn {{ walletService.daysUntilExpiry(c) }} ngày</span>
+                  } @else {
+                    <span class="vc-expiry">HSD: {{ c.valid_to | date: 'dd/MM/yyyy' }}</span>
+                  }
+                </div>
+
+                <div class="vc-value">{{ walletService.formatDiscountLabel(c) }}</div>
+                <h3 class="vc-name">{{ c.name }}</h3>
+                <p class="vc-desc">
+                  Đơn tối thiểu <strong>{{ walletService.formatVnd(c.min_order_amount) }}</strong>
+                  @if (c.per_user_limit) {
+                    · {{ c.per_user_limit }} lượt/khách
+                  }
+                </p>
+
+                @if (c.usage_limit) {
+                  <div class="vc-progress-wrap">
+                    <div class="vc-progress-meta">
+                      <span>Đã dùng {{ c.used_count }}/{{ c.usage_limit }}</span>
+                      <span>Còn {{ c.remaining_uses ?? 0 }} lượt</span>
+                    </div>
+                    <div class="vc-progress-bar">
+                      <div class="vc-progress-fill" [style.width.%]="usagePercent(c)"></div>
+                    </div>
+                  </div>
+                }
+              </div>
+
+              <div class="vc-perforation" aria-hidden="true"></div>
+
+              <div class="vc-foot">
+                <button type="button" class="vc-code-chip" (click)="copyCode(c.code)" [attr.aria-label]="'Sao chép mã ' + c.code">
+                  <span class="vc-code-text">{{ c.code }}</span>
+                  <span class="vc-copy-state">
+                    @if (copiedCode() === c.code) {
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                      Đã chép
+                    } @else {
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                      </svg>
+                    }
+                  </span>
+                </button>
+                <div class="vc-actions">
+                  <button
+                    type="button"
+                    class="vc-save-btn"
+                    [class.saved]="walletService.isSaved(c.code)"
+                    [attr.aria-pressed]="walletService.isSaved(c.code)"
+                    (click)="toggleSaveCoupon(c)"
+                  >
+                    <svg viewBox="0 0 24 24" [attr.fill]="walletService.isSaved(c.code) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                    </svg>
+                    {{ walletService.isSaved(c.code) ? 'Đã lưu' : 'Lưu mã' }}
+                  </button>
+                  <a routerLink="/shop" [queryParams]="{ view: 'checkout' }" class="vc-use-link">Dùng ngay</a>
+                </div>
+              </div>
+            </article>
+          }
+        </div>
+      </section>
+    }
+
+    <!-- LƯỚI ƯU ĐÃI CHÍNH -->
+    <section class="promo-section" aria-labelledby="all-promos-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="all-promos-heading">
+            @if (hasActiveSearch()) {
+              Kết quả tìm kiếm ({{ filteredCoupons().length }})
+            } @else {
+              @switch (activeTab()) {
+                @case ('flash') { Flash Sale theo mùa }
+                @case ('combo') { Combo &amp; Xả hàng cận date }
+                @case ('freeship') { Mã miễn phí giao hàng }
+                @case ('vip') { Đặc quyền thành viên VIP &amp; Quà cá nhân }
+                @case ('saved') { Mã khuyến mãi đã lưu }
+                @default {
+                  {{ showFeaturedFlashStrip() ? 'Ưu đãi khác đang áp dụng' : 'Tất cả ưu đãi đang áp dụng' }}
+                }
+              }
+            }
+          </h2>
+          <p>Áp dụng cho đơn đặt trực tuyến tại Fresh Orchard Storefront.</p>
+        </div>
+        <button type="button" class="section-link" (click)="loadPromotions(true)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10"/>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+          </svg>
+          Làm mới
+        </button>
+      </div>
+
+      @if (mainGridCoupons().length === 0) {
+        <div class="promo-empty">
+          <div class="promo-empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+            </svg>
+          </div>
+          @if (hasActiveSearch()) {
+            <p>Không tìm thấy mã phù hợp với “{{ searchTerm() }}”.</p>
+            <span>Hãy thử từ khóa ngắn hơn hoặc đặt lại bộ lọc để xem toàn bộ ưu đãi.</span>
+            <button type="button" class="promo-btn-primary" (click)="clearSearch()">Đặt lại tìm kiếm</button>
+          } @else if (activeTab() === 'saved') {
+            <p>Bạn chưa lưu mã nào vào ví.</p>
+            <span>Chuyển sang tab “Tất cả” và bấm <strong>Lưu mã</strong> để hệ thống đề xuất ngay khi thanh toán.</span>
+            <button type="button" class="promo-btn-primary" (click)="setTab('all')">Khám phá mã đang mở</button>
+          } @else {
+            <p>Hiện chưa có chương trình khuyến mãi nào trong mục này.</p>
+            <span>Hãy quay lại sau hoặc hỏi Trợ lý AI ở góc màn hình để cập nhật ưu đãi mới nhất.</span>
+            <a routerLink="/shop" class="promo-btn-primary">Về trang Cửa hàng</a>
+          }
+        </div>
+      } @else {
+        <div class="voucher-grid">
+          @for (c of mainGridCoupons(); track c.id) {
+            <article class="voucher-card" [attr.data-tone]="getCardTone(c)">
+              <div class="vc-body">
+                <div class="vc-top">
+                  <span class="vc-badge" [attr.data-tone]="getCardTone(c)">{{ formatTypeBadge(c) }}</span>
+                  @if (walletService.isExpiringSoon(c, 7)) {
+                    <span class="vc-expiry urgent">Còn {{ walletService.daysUntilExpiry(c) }} ngày</span>
+                  } @else {
+                    <span class="vc-expiry">HSD: {{ c.valid_to | date: 'dd/MM/yyyy' }}</span>
+                  }
+                </div>
+
+                <div class="vc-value">{{ walletService.formatDiscountLabel(c) }}</div>
+                <h3 class="vc-name">{{ c.name }}</h3>
+                <p class="vc-desc">
+                  Đơn tối thiểu <strong>{{ walletService.formatVnd(c.min_order_amount) }}</strong>
+                  @if (c.eligible_tiers?.length) {
+                    · Hạng {{ c.eligible_tiers?.join('/') }}
+                  }
+                </p>
+
+                @if (c.description) {
+                  <p class="vc-note">{{ c.description }}</p>
+                }
+
+                @if (c.usage_limit) {
+                  <div class="vc-progress-wrap">
+                    <div class="vc-progress-meta">
+                      <span>Đã dùng {{ c.used_count }}/{{ c.usage_limit }}</span>
+                      <span>Còn {{ c.remaining_uses ?? 0 }} lượt</span>
+                    </div>
+                    <div class="vc-progress-bar">
+                      <div class="vc-progress-fill" [style.width.%]="usagePercent(c)"></div>
+                    </div>
+                  </div>
+                }
+              </div>
+
+              <div class="vc-perforation" aria-hidden="true"></div>
+
+              <div class="vc-foot">
+                <button type="button" class="vc-code-chip" (click)="copyCode(c.code)" [attr.aria-label]="'Sao chép mã ' + c.code">
+                  <span class="vc-code-text">{{ c.code }}</span>
+                  <span class="vc-copy-state">
+                    @if (copiedCode() === c.code) {
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                      Đã chép
+                    } @else {
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                      </svg>
+                    }
+                  </span>
+                </button>
+                <div class="vc-actions">
+                  <button
+                    type="button"
+                    class="vc-save-btn"
+                    [class.saved]="walletService.isSaved(c.code)"
+                    [attr.aria-pressed]="walletService.isSaved(c.code)"
+                    (click)="toggleSaveCoupon(c)"
+                  >
+                    <svg viewBox="0 0 24 24" [attr.fill]="walletService.isSaved(c.code) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+                    </svg>
+                    {{ walletService.isSaved(c.code) ? 'Đã lưu' : 'Lưu mã' }}
+                  </button>
+                  <a routerLink="/shop" [queryParams]="{ view: 'checkout' }" class="vc-use-link">Dùng ngay</a>
+                </div>
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </section>
+  }
+</app-storefront-layout>

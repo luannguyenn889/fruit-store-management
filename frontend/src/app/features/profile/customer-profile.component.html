@@ -291,34 +291,82 @@
         }
       }
 
-      <!-- VOUCHER KHẢ DỤNG CỦA TÔI -->
-      @if (myVouchers().length > 0) {
-        <div class="vouchers-block">
-          <h3 class="sub-section-title">Ưu đãi & Voucher khả dụng của bạn ({{ myVouchers().length }})</h3>
+      <!-- KHO VOUCHER CÁ NHÂN -->
+      <div id="voucher-wallet" class="vouchers-block">
+        <div class="orders-heading">
+          <div>
+            <h3 class="sub-section-title">Kho Voucher cá nhân ({{ myVouchers().length }})</h3>
+            <p class="wallet-sub">Chứa mã đã lưu, mã tri ân VIP và mã sinh nhật sắp hết hạn.</p>
+          </div>
+          <a routerLink="/promotions" class="refresh-orders-btn">Săn thêm mã →</a>
+        </div>
+
+        <nav class="wallet-tabs" aria-label="Phân loại kho voucher">
+          <button type="button" [class.active]="voucherTab() === 'all'" (click)="voucherTab.set('all')">
+            Tất cả ({{ myVouchers().length }})
+          </button>
+          <button type="button" [class.active]="voucherTab() === 'saved'" (click)="voucherTab.set('saved')">
+            Đã lưu ({{ savedVouchers().length }})
+          </button>
+          <button type="button" [class.active]="voucherTab() === 'vip'" (click)="voucherTab.set('vip')">
+            Tri ân VIP ({{ vipVouchers().length }})
+          </button>
+          <button type="button" [class.active]="voucherTab() === 'expiring'" (click)="voucherTab.set('expiring')">
+            Sinh nhật &amp; Sắp hết hạn ({{ expiringOrBirthdayVouchers().length }})
+          </button>
+        </nav>
+
+        @if (displayedVouchers().length === 0) {
+          <p class="orders-state">
+            @switch (voucherTab()) {
+              @case ('saved') { Bạn chưa lưu mã nào. Ghé trang Ưu đãi để bấm "Lưu mã" nhé! }
+              @case ('vip') { Hiện chưa có mã tri ân VIP riêng cho hạng của bạn. }
+              @case ('expiring') { Hiện chưa có mã sinh nhật hoặc mã sắp hết hạn trong 7 ngày tới. }
+              @default { Hiện chưa có voucher khả dụng cho tài khoản của bạn. }
+            }
+          </p>
+        } @else {
           <div class="voucher-grid">
-            @for (v of myVouchers(); track v.id) {
+            @for (v of displayedVouchers(); track v.id) {
               <article class="voucher-card" [class.personal]="!!v.target_customer_id">
                 <div class="voucher-top">
                   <span class="voucher-code">{{ v.code }}</span>
-                  @if (v.source_type === 'BIRTHDAY_AUTO') {
-                    <span class="voucher-tag bday">Quà sinh nhật</span>
-                  } @else if (v.eligible_tiers?.length) {
-                    <span class="voucher-tag vip">Đặc quyền {{ v.eligible_tiers?.join('/') }}</span>
-                  }
+                  <div class="voucher-tags">
+                    @if (v.source_type === 'BIRTHDAY_AUTO') {
+                      <span class="voucher-tag bday">Quà sinh nhật</span>
+                    } @else if (v.source_type === 'TIER_REWARD' || v.eligible_tiers?.length) {
+                      <span class="voucher-tag vip">Đặc quyền {{ v.eligible_tiers?.join('/') || 'VIP' }}</span>
+                    }
+                    @if (walletService.isExpiringSoon(v, 7)) {
+                      <span class="voucher-tag expiring">Còn {{ walletService.daysUntilExpiry(v) }} ngày</span>
+                    }
+                  </div>
                 </div>
                 <strong class="voucher-title">{{ formatVoucherValue(v) }}</strong>
                 <p class="voucher-desc">{{ v.name }} · Đơn tối thiểu {{ formatVnd(v.min_order_amount) }}</p>
                 <div class="voucher-foot">
                   <span>HSD: {{ v.valid_to | date: 'dd/MM/yyyy' }}</span>
-                  <button type="button" class="refresh-orders-btn" (click)="copyVoucherCode(v.code)">
-                    {{ copiedVoucherCode() === v.code ? 'Đã sao chép' : 'Sao chép mã' }}
-                  </button>
+                  <div class="voucher-foot-actions">
+                    <button
+                      type="button"
+                      class="refresh-orders-btn"
+                      (click)="toggleSaveVoucher(v.code)"
+                    >
+                      {{ walletService.isSaved(v.code) ? 'Bỏ lưu' : 'Lưu mã' }}
+                    </button>
+                    <button type="button" class="refresh-orders-btn" (click)="copyVoucherCode(v.code)">
+                      {{ copiedVoucherCode() === v.code ? 'Đã sao chép' : 'Sao chép' }}
+                    </button>
+                    <a routerLink="/shop" [queryParams]="{ view: 'checkout' }" class="voucher-use-btn">
+                      Dùng ngay
+                    </a>
+                  </div>
                 </div>
               </article>
             }
           </div>
-        </div>
-      }
+        }
+      </div>
     </section>
   }
 

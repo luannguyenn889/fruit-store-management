@@ -12,6 +12,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { AuthService, User } from '../../core/services/auth.service';
 import { Coupon, CouponService } from '../../core/services/coupon.service';
+import { PromotionWalletService } from '../../core/services/promotion-wallet.service';
 import {
   CustomerLoyaltySummary,
   LoyaltyLedgerEntry,
@@ -77,7 +78,36 @@ export class CustomerProfileComponent implements OnInit {
   ledgerPages = signal(1);
   ledgerFilterType = '';
   myVouchers = signal<Coupon[]>([]);
+  voucherTab = signal<'all' | 'saved' | 'vip' | 'expiring'>('all');
   copiedVoucherCode = signal<string | null>(null);
+  readonly walletService = inject(PromotionWalletService);
+
+  readonly savedVouchers = computed(() => {
+    const saved = new Set(this.walletService.savedCodes());
+    return this.myVouchers().filter(v => saved.has(v.code));
+  });
+  readonly vipVouchers = computed(() =>
+    this.myVouchers().filter(
+      v => v.source_type === 'TIER_REWARD' || !!(v.eligible_tiers && v.eligible_tiers.length > 0)
+    )
+  );
+  readonly expiringOrBirthdayVouchers = computed(() =>
+    this.myVouchers().filter(
+      v => v.source_type === 'BIRTHDAY_AUTO' || this.walletService.isExpiringSoon(v, 7)
+    )
+  );
+  readonly displayedVouchers = computed(() => {
+    switch (this.voucherTab()) {
+      case 'saved':
+        return this.savedVouchers();
+      case 'vip':
+        return this.vipVouchers();
+      case 'expiring':
+        return this.expiringOrBirthdayVouchers();
+      default:
+        return this.myVouchers();
+    }
+  });
 
   constructor(
     public authService: AuthService,
@@ -430,6 +460,15 @@ export class CustomerProfileComponent implements OnInit {
         },
         error: () => {}
       });
+  }
+
+  toggleSaveVoucher(code: string): void {
+    const saved = this.walletService.toggleSave(code);
+    if (saved) {
+      this.toastService.success(`Đã lưu mã ${code} vào ví voucher.`);
+    } else {
+      this.toastService.info(`Đã bỏ lưu mã ${code}.`);
+    }
   }
 
   copyVoucherCode(code: string): void {

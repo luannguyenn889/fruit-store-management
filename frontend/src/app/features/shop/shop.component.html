@@ -6,6 +6,39 @@
 
 <app-storefront-layout>
   @if (shopView() === 'catalog') {
+  <!-- Banner Ưu đãi nổi bật trên đầu trang Cửa hàng -->
+  @if (!promoBannerDismissed() && featuredBannerCoupon(); as promo) {
+    <aside class="shop-promo-strip" aria-label="Ưu đãi đang diễn ra">
+      <div class="shop-promo-strip-main">
+        <span class="shop-promo-pill">Ưu đãi hôm nay</span>
+        <strong>{{ promo.code }}</strong>
+        <span class="shop-promo-text">
+          {{ walletService.formatDiscountLabel(promo) }} — {{ promo.name }}
+          @if (bannerPromotions().length > 1) {
+            (+{{ bannerPromotions().length - 1 }} mã khác)
+          }
+        </span>
+      </div>
+      <div class="shop-promo-strip-actions">
+        <button
+          type="button"
+          class="shop-promo-save-btn"
+          [class.saved]="walletService.isSaved(promo.code)"
+          (click)="saveBannerCoupon(promo.code)"
+        >
+          {{ walletService.isSaved(promo.code) ? 'Đã lưu' : 'Lưu mã' }}
+        </button>
+        <a routerLink="/promotions" class="shop-promo-link">Xem tất cả →</a>
+        <button
+          type="button"
+          class="shop-promo-close"
+          aria-label="Ẩn thanh khuyến mãi"
+          (click)="dismissPromoBanner()"
+        >×</button>
+      </div>
+    </aside>
+  }
+
   <!-- Banner đầu trang đơn giản, sạch sẽ, không dùng gradient -->
   <section class="shop-hero">
     <div class="hero-copy">
@@ -680,18 +713,52 @@
                 }
               </div>
 
-              @if (availableCoupons().length > 0) {
+              @if (bestCouponRecommendation(); as best) {
+                @if (appliedCouponCode() !== best.coupon.code) {
+                  <div class="best-voucher-banner" role="status">
+                    <div>
+                      <span class="best-voucher-badge">Đề xuất giảm sâu nhất</span>
+                      <strong>{{ best.coupon.code }}</strong>
+                      <span class="best-voucher-save">
+                        Tiết kiệm khoảng {{ formatVnd(best.estimatedDiscount) }}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="best-voucher-apply-btn"
+                      (click)="selectVoucherCode(best.coupon.code)"
+                    >
+                      Áp dụng ngay
+                    </button>
+                  </div>
+                }
+              }
+
+              @if (rankedCouponRecommendations().length > 0) {
                 <div class="voucher-quick-list" aria-label="Voucher khả dụng">
-                  @for (v of availableCoupons(); track v.id) {
+                  @for (rec of rankedCouponRecommendations(); track rec.coupon.id) {
                     <button
                       type="button"
                       class="voucher-quick-chip"
-                      [class.active]="appliedCouponCode() === v.code"
-                      [class.personal]="!!v.target_customer_id"
-                      (click)="selectVoucherCode(v.code)"
+                      [class.active]="appliedCouponCode() === rec.coupon.code"
+                      [class.personal]="!!rec.coupon.target_customer_id"
+                      [class.ineligible]="!rec.eligible"
+                      [class.recommended]="bestCouponRecommendation()?.coupon?.code === rec.coupon.code"
+                      [disabled]="!rec.eligible"
+                      [title]="rec.eligible ? walletService.formatDiscountLabel(rec.coupon) : (rec.reason || 'Chưa đủ điều kiện')"
+                      (click)="selectVoucherCode(rec.coupon.code)"
                     >
-                      {{ v.code }}
-                      @if (v.source_type === 'BIRTHDAY_AUTO') { · Sinh nhật }
+                      <span>{{ rec.coupon.code }}</span>
+                      @if (rec.coupon.source_type === 'BIRTHDAY_AUTO') {
+                        <small>· Sinh nhật</small>
+                      } @else if (walletService.isSaved(rec.coupon.code)) {
+                        <small>· Đã lưu</small>
+                      }
+                      @if (rec.eligible && rec.estimatedDiscount > 0) {
+                        <small class="chip-discount">-{{ formatVnd(rec.estimatedDiscount) }}</small>
+                      } @else if (!rec.eligible && rec.reason) {
+                        <small class="chip-reason">{{ rec.reason }}</small>
+                      }
                     </button>
                   }
                 </div>

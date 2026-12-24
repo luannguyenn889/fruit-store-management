@@ -9,7 +9,7 @@
 
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, shareReplay } from 'rxjs';
 import { AuthService } from './auth.service';
 import { environment } from '../../../environments/environment';
 import { CustomerTier } from './order.service';
@@ -149,6 +149,8 @@ export interface CouponFilterParams {
 })
 export class CouponService {
   private readonly apiUrl = `${environment.apiBaseUrl}/coupons`;
+  private readonly publicCache = new Map<string, { ts: number; obs$: Observable<Coupon[]> }>();
+  private readonly publicCacheTtlMs = 15_000;
 
   constructor(private http: HttpClient, private authService: AuthService) {}
 
@@ -181,6 +183,28 @@ export class CouponService {
     return this.http.get<CouponDetail>(`${this.apiUrl}/${couponId}`, {
       headers: this.authService.getAuthHeaders()
     });
+  }
+
+  getPublicCoupons(
+    channel: 'ONLINE' | 'POS' = 'ONLINE',
+    discountType?: CouponDiscountType,
+    forceRefresh = false
+  ): Observable<Coupon[]> {
+    const cacheKey = `${channel}:${discountType ?? 'ALL'}`;
+    const cached = this.publicCache.get(cacheKey);
+    if (!forceRefresh && cached && Date.now() - cached.ts < this.publicCacheTtlMs) {
+      return cached.obs$;
+    }
+
+    let params = new HttpParams().set('channel', channel);
+    if (discountType) {
+      params = params.set('discount_type', discountType);
+    }
+    const obs$ = this.http.get<Coupon[]>(`${this.apiUrl}/public`, { params }).pipe(
+      shareReplay({ bufferSize: 1, refCount: false })
+    );
+    this.publicCache.set(cacheKey, { ts: Date.now(), obs$ });
+    return obs$;
   }
 
   getAvailableCoupons(channel: 'ONLINE' | 'POS' = 'ONLINE', customerId?: string | null): Observable<Coupon[]> {
