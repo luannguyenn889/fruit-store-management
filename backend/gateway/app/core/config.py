@@ -40,6 +40,10 @@ class GatewaySettings(BaseSettings):
     CHATBOT_MAX_BODY_BYTES: int = Field(default=6_300_000, ge=1)
     CHATBOT_PROXY_TIMEOUT_SECONDS: float = Field(default=45, gt=0, allow_inf_nan=False)
 
+    # Giới hạn tốc độ tạo đơn hàng (chống spam giữ kho ở Gateway)
+    ORDER_CREATE_RATE_LIMIT_MAX: int = Field(default=5, ge=1)
+    ORDER_CREATE_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1)
+
     # Cấu hình CORS cho Angular Frontend
     CORS_ORIGINS: Union[List[str], str] = [
         "http://localhost:4200",

@@ -28,6 +28,15 @@
             <option [value]="cat.id">{{ cat.name }}</option>
           }
         </select>
+        <button
+          type="button"
+          class="ghost-btn"
+          [attr.aria-pressed]="posSoundEnabled()"
+          [title]="posSoundEnabled() ? 'Tắt âm báo thu tiền' : 'Bật âm báo thu tiền'"
+          (click)="togglePosSound()"
+        >
+          {{ posSoundEnabled() ? '🔊 Âm báo' : '🔇 Tắt âm' }}
+        </button>
       </div>
 
       @if (isLoadingProducts()) {
@@ -736,7 +745,7 @@
 
         <div class="modal-footer no-print">
           <button type="button" class="ghost-btn" (click)="closeReceiptModal()">Đóng</button>
-          <button type="button" class="primary-btn" (click)="printReceipt()">
+          <button type="button" id="posPrintReceiptBtn" class="primary-btn" (click)="printReceipt()">
             In hóa đơn (K80)
           </button>
         </div>

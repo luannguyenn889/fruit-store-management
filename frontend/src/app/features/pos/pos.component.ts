@@ -19,6 +19,12 @@ import { CatalogService, Category, Product } from '../../core/services/catalog.s
 import { InventoryService } from '../../core/services/inventory.service';
 import { CouponService, CouponValidateResponse } from '../../core/services/coupon.service';
 import { Customer, Order, OrderService } from '../../core/services/order.service';
+import { OrderEventsService } from '../../core/services/order-events.service';
+import {
+  isPosSoundEnabled,
+  playPaymentSuccessSound,
+  setPosSoundEnabled
+} from '../../core/utils/sound.util';
 import {
   Payment,
   PaymentMethod,
@@ -159,16 +165,24 @@ export class PosComponent implements OnInit, OnDestroy {
   receiptPayment = signal<Payment | null>(null);
   receiptCashGiven = signal(0);
   receiptChangeDue = signal(0);
+  posSoundEnabled = signal<boolean>(isPosSoundEnabled());
 
   constructor(
     public authService: AuthService,
     private catalogService: CatalogService,
     private inventoryService: InventoryService,
     private orderService: OrderService,
+    private orderEventsService: OrderEventsService,
     private couponService: CouponService,
     private paymentService: PaymentService,
     private toastService: ToastService
   ) {}
+
+  togglePosSound(): void {
+    const next = !this.posSoundEnabled();
+    this.posSoundEnabled.set(next);
+    setPosSoundEnabled(next);
+  }
 
   ngOnInit(): void {
     this.loadCatalogData();
@@ -600,32 +614,49 @@ export class PosComponent implements OnInit, OnDestroy {
     if ((this.paymentSecondsLeft() ?? 0) > 0) {
       this.countdownTimer = setInterval(updateCountdown, 1000);
     }
-    this.pollingTimer = setInterval(() => {
-      if (this.handledPaymentIds.has(paymentId) || this.isSimulatingCallback()) {
-        return;
+    this.pollingSub = this.orderEventsService.watchOrder(order.id).subscribe({
+      next: event => {
+        if (this.handledPaymentIds.has(paymentId) || this.isSimulatingCallback()) {
+          return;
+        }
+        if (event.type === 'order_paid') {
+          this.stopPolling();
+          this.showPaymentModal.set(false);
+          this.paymentService.getPaymentById(paymentId).subscribe({
+            next: latest => {
+              this.activePayment.set(latest);
+              const updatedOrder: Order = {
+                ...order,
+                status: event.status || 'PAID',
+                payment_status: 'PAID',
+                points_earned: event.points_earned ?? order.points_earned
+              };
+              this.handlePaymentSucceeded(updatedOrder, latest);
+            },
+            error: () => {
+              const fallbackPayment = this.activePayment();
+              if (fallbackPayment) {
+                const updatedOrder: Order = {
+                  ...order,
+                  status: event.status || 'PAID',
+                  payment_status: 'PAID',
+                  points_earned: event.points_earned ?? order.points_earned
+                };
+                this.handlePaymentSucceeded(updatedOrder, { ...fallbackPayment, status: 'SUCCEEDED' });
+              }
+            }
+          });
+        } else if (event.type === 'order_failed' || event.type === 'order_closed') {
+          this.handledPaymentIds.add(paymentId);
+          this.stopPolling();
+          this.showPaymentModal.set(false);
+          this.toastService.error(
+            `Thanh toán đơn ${order.order_code} không thành công hoặc đã đóng. Hệ thống đã giải phóng giữ hàng.`
+          );
+          this.loadStockSummary();
+        }
       }
-      this.pollingSub?.unsubscribe();
-      this.pollingSub = this.paymentService.getPaymentById(paymentId).subscribe({
-        next: latest => {
-          if (this.handledPaymentIds.has(latest.id)) return;
-          this.activePayment.set(latest);
-          if (latest.status === 'SUCCEEDED') {
-            this.stopPolling();
-            this.showPaymentModal.set(false);
-            this.handlePaymentSucceeded(order, latest);
-          } else if (latest.status === 'FAILED') {
-            this.handledPaymentIds.add(latest.id);
-            this.stopPolling();
-            this.showPaymentModal.set(false);
-            this.toastService.error(
-              `Thanh toán đơn ${order.order_code} thất bại. Hệ thống đã giải phóng giữ hàng.`
-            );
-            this.loadStockSummary();
-          }
-        },
-        error: () => {}
-      });
-    }, 2500);
+    });
   }
 
   private stopPolling(): void {
@@ -716,6 +747,13 @@ export class PosComponent implements OnInit, OnDestroy {
     this.receiptCashGiven.set(cashGiven);
     this.receiptChangeDue.set(change);
     this.showReceiptModal.set(true);
+
+    if (this.posSoundEnabled()) {
+      playPaymentSuccessSound();
+    }
+    window.setTimeout(() => {
+      document.getElementById('posPrintReceiptBtn')?.focus();
+    }, 60);
 
     this.clearCart();
     this.selectedCustomer.set(null);
@@ -812,6 +850,12 @@ export class PosComponent implements OnInit, OnDestroy {
       (typeof err?.error?.detail === 'string' ? err.error.detail : '');
     if (code === 'INSUFFICIENT_STOCK') {
       return detailMsg || 'Không đủ tồn kho khả dụng để tạo đơn hàng.';
+    }
+    if (code === 'ORDER_REQUIRES_MANAGER_APPROVAL') {
+      return detailMsg || 'Đơn hàng tại quầy vượt hạn mức nhân viên. Vui lòng nhờ Quản lý (MANAGER) tạo/duyệt đơn.';
+    }
+    if (code === 'ORDER_TOO_MANY_ITEMS' || code === 'RATE_LIMIT_EXCEEDED') {
+      return detailMsg || 'Không thể tạo đơn hàng POS. Vui lòng kiểm tra lại.';
     }
     return detailMsg || 'Không thể tạo đơn hàng POS. Vui lòng kiểm tra lại.';
   }

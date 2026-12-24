@@ -32,7 +32,11 @@ import {
   CustomerLoyaltySummary,
   LoyaltyService
 } from '../../core/services/loyalty.service';
+import { Subscription } from 'rxjs';
 import { Order, OrderService } from '../../core/services/order.service';
+import { OrderEventsService } from '../../core/services/order-events.service';
+import { OrderLimitService, OrderLimitSettings } from '../../core/services/order-limit.service';
+import { NotificationService } from '../../core/services/notification.service';
 import { Payment, PaymentMethod, PaymentService } from '../../core/services/payment.service';
 import { InventoryService } from '../../core/services/inventory.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -124,6 +128,41 @@ export class ShopComponent implements OnInit {
     return this.cartSubtotal();
   });
 
+  // Giới hạn đơn hàng tải từ backend để cảnh báo sớm trên giỏ hàng
+  orderLimits = signal<OrderLimitSettings | null>(null);
+  cartWeightKg = computed(() => {
+    let total = 0;
+    for (const item of this.cart()) {
+      const unit = (item.product.unit || '').trim().toLowerCase();
+      if (unit === 'kg' || unit === 'kilogram' || unit === 'kilograms') {
+        total += item.quantity;
+      } else if (unit === 'g' || unit === 'gr' || unit === 'gram' || unit === 'grams') {
+        total += item.quantity / 1000;
+      }
+    }
+    return Math.round(total * 1000) / 1000;
+  });
+  cartLimitWarning = computed(() => {
+    const limits = this.orderLimits();
+    if (!limits || this.cart().length === 0) return '';
+    if (this.cart().length > limits.max_line_items) {
+      return `Giỏ hàng có ${this.cart().length} mặt hàng, vượt giới hạn ${limits.max_line_items} SKU mỗi đơn.`;
+    }
+    const maxWeight = Number(limits.online_max_weight_kg);
+    if (Number.isFinite(maxWeight) && this.cartWeightKg() > maxWeight) {
+      return `Tổng khối lượng (${this.cartWeightKg()} kg) vượt giới hạn giao hàng online (${maxWeight} kg).`;
+    }
+    const tier = (this.myLoyalty()?.tier || 'STANDARD').toUpperCase();
+    const vipTiers = (limits.vip_tiers || ['GOLD', 'VIP']).map(t => String(t).toUpperCase());
+    const amountCap = vipTiers.includes(tier)
+      ? Number(limits.online_vip_max_amount)
+      : Number(limits.online_max_amount);
+    if (Number.isFinite(amountCap) && this.estimatedPayableTotal() > amountCap) {
+      return `Giá trị đơn vượt hạn mức đặt online (${this.formatVnd(amountCap)} cho hạng ${tier}). Vui lòng giảm số lượng hoặc liên hệ cửa hàng để được báo giá đơn sỉ.`;
+    }
+    return '';
+  });
+
   readonly bannerPromotions = computed(() =>
     this.availableCoupons().length > 0 ? this.availableCoupons() : this.publicPromotions()
   );
@@ -161,6 +200,9 @@ export class ShopComponent implements OnInit {
   private chatContext = inject(ChatContextService);
   private authService = inject(AuthService);
   private orderService = inject(OrderService);
+  private orderEventsService = inject(OrderEventsService);
+  private orderLimitService = inject(OrderLimitService);
+  private notificationService = inject(NotificationService);
   private couponService = inject(CouponService);
   readonly walletService = inject(PromotionWalletService);
   private loyaltyService = inject(LoyaltyService);
@@ -169,6 +211,8 @@ export class ShopComponent implements OnInit {
   private cartBadgeService = inject(ShopCartBadgeService);
   private hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
   private countdownHandle: ReturnType<typeof setInterval> | null = null;
+  private orderEventsSub: Subscription | null = null;
+  private handledPaidOrderIds = new Set<string>();
   private paymentIdempotencyKey = '';
   private productModalTrigger: HTMLElement | null = null;
   private cartDrawerTrigger: HTMLElement | null = null;
@@ -192,11 +236,13 @@ export class ShopComponent implements OnInit {
     this.destroyRef.onDestroy(() => {
       this.chatContext.clearActiveProduct();
       this.clearCountdown();
+      this.stopOrderEvents();
     });
     this.restoreActiveOrder();
     this.loadPublicStock();
     this.loadCategories();
     this.loadShopPromotionsBanner();
+    this.loadOrderLimits();
     this.cartBadgeService.openCheckout$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.goToCheckout());
@@ -387,6 +433,7 @@ export class ShopComponent implements OnInit {
 
   startNewOrder(): void {
     this.showCancelConfirm.set(false);
+    this.stopOrderEvents();
     this.activeOrder.set(null);
     this.activePayment.set(null);
     this.clearPersistedOrder();
@@ -654,7 +701,21 @@ export class ShopComponent implements OnInit {
         this.isRefreshingOrder.set(false);
         if (updated.status !== 'PENDING_PAYMENT') {
           this.clearCountdown();
+          this.stopOrderEvents();
           this.countdownExpired.set(false);
+          if (
+            (updated.payment_status === 'PAID' || updated.status === 'PAID') &&
+            !this.handledPaidOrderIds.has(updated.id)
+          ) {
+            this.handledPaidOrderIds.add(updated.id);
+            const pts = updated.points_earned ?? 0;
+            this.toastService.success(
+              pts > 0
+                ? `Thanh toán thành công đơn ${updated.order_code}! (+${pts} điểm tích lũy)`
+                : `Thanh toán thành công đơn ${updated.order_code}!`
+            );
+            this.notificationService.refresh();
+          }
         }
       },
       error: err => {
@@ -854,7 +915,11 @@ export class ShopComponent implements OnInit {
         this.activePayment.set(payment);
         this.persistActiveOrder();
         this.isCreatingPayment.set(false);
-        if (payment.status === 'SUCCEEDED') this.refreshOrderStatus();
+        if (payment.status === 'SUCCEEDED') {
+          this.refreshOrderStatus();
+        } else {
+          this.watchActiveOrderEvents(order.id);
+        }
       },
       error: err => {
         this.isCreatingPayment.set(false);
@@ -890,6 +955,37 @@ export class ShopComponent implements OnInit {
       clearInterval(this.countdownHandle);
       this.countdownHandle = null;
     }
+  }
+
+  private watchActiveOrderEvents(orderId: string): void {
+    this.stopOrderEvents();
+    this.orderEventsSub = this.orderEventsService.watchOrder(orderId).subscribe({
+      next: event => {
+        if (
+          event.type === 'order_paid' ||
+          event.type === 'order_failed' ||
+          event.type === 'order_closed'
+        ) {
+          this.stopOrderEvents();
+          this.refreshOrderStatus();
+        }
+      }
+    });
+  }
+
+  private stopOrderEvents(): void {
+    if (this.orderEventsSub) {
+      this.orderEventsSub.unsubscribe();
+      this.orderEventsSub = null;
+    }
+  }
+
+  private loadOrderLimits(): void {
+    if (!this.authService.isLoggedIn()) return;
+    this.orderLimitService.getLimits().subscribe({
+      next: limits => this.orderLimits.set(limits),
+      error: () => {}
+    });
   }
 
   orderStatusLabel(status: string): string {
@@ -1059,6 +1155,7 @@ export class ShopComponent implements OnInit {
       this.paymentIdempotencyKey = `pay-${order.id}`;
       this.startCountdown(order);
       this.refreshOrderStatus();
+      this.watchActiveOrderEvents(order.id);
       this.shopView.set('checkout');
     } catch {
       this.clearPersistedOrder();
@@ -1136,9 +1233,26 @@ export class ShopComponent implements OnInit {
   }
 
   private extractError(
-    error: { error?: { message?: string; detail?: string } },
+    error: { error?: { code?: string; message?: string; detail?: string; details?: { pending_order_codes?: string[] } } },
     fallback: string
   ): string {
-    return error.error?.message || error.error?.detail || fallback;
+    const code = error.error?.code;
+    const msg = error.error?.message || error.error?.detail;
+    if (code === 'TOO_MANY_PENDING_ORDERS') {
+      const codes = error.error?.details?.pending_order_codes;
+      return codes?.length
+        ? `${msg || 'Bạn đang có quá nhiều đơn chờ thanh toán.'} (Đơn chờ: ${codes.join(', ')})`
+        : (msg || 'Bạn đang có quá nhiều đơn chờ thanh toán. Vui lòng thanh toán hoặc hủy đơn cũ.');
+    }
+    if (code === 'ORDER_AMOUNT_LIMIT_EXCEEDED') {
+      return msg || 'Giá trị đơn hàng vượt hạn mức đặt online. Vui lòng liên hệ cửa hàng để được báo giá đơn sỉ.';
+    }
+    if (code === 'ORDER_TOO_MANY_ITEMS' || code === 'ORDER_WEIGHT_LIMIT_EXCEEDED') {
+      return msg || fallback;
+    }
+    if (code === 'RATE_LIMIT_EXCEEDED') {
+      return msg || 'Bạn đang tạo đơn hàng quá nhanh. Vui lòng thử lại sau ít phút.';
+    }
+    return msg || fallback;
   }
 }

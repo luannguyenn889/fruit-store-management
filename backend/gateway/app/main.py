@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 from app.chat_admission import AdmissionDecision, WINDOW_SECONDS as CHAT_RATE_WINDOW, admission, chat_error, read_chat_body
 from app.chatbot_proxy import ChatbotProxyStreamResponse, forward_chat_stream
 from app.core.config import settings
+from app.order_events_proxy import forward_order_events_stream
 from app.request_policy import HOP_BY_HOP_HEADERS, build_upstream_headers, is_public_route, verify_jwt_from_request
 
 
@@ -68,6 +69,32 @@ _FAILED_LOGIN_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _FORGOT_PASSWORD_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _REGISTER_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
 _RESET_PASSWORD_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
+_ORDER_CREATE_BUCKETS: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+def _prune_bucket_window(bucket: Deque[float], now: float, window_seconds: int) -> None:
+    cutoff = now - window_seconds
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+
+
+def _is_order_create_rate_limited(key: str) -> bool:
+    bucket = _ORDER_CREATE_BUCKETS.get(key)
+    if not bucket:
+        return False
+    now = time.monotonic()
+    _prune_bucket_window(bucket, now, settings.ORDER_CREATE_RATE_LIMIT_WINDOW_SECONDS)
+    if not bucket:
+        _ORDER_CREATE_BUCKETS.pop(key, None)
+        return False
+    return len(bucket) >= settings.ORDER_CREATE_RATE_LIMIT_MAX
+
+
+def _record_order_create_event(key: str) -> None:
+    now = time.monotonic()
+    bucket = _ORDER_CREATE_BUCKETS[key]
+    _prune_bucket_window(bucket, now, settings.ORDER_CREATE_RATE_LIMIT_WINDOW_SECONDS)
+    bucket.append(now)
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -194,6 +221,27 @@ async def forward_request(
     if auth_error is not None:
         auth_error.headers["X-Request-ID"] = request_id
         return auth_error
+
+    # Rate-limit tạo đơn hàng theo user (fallback IP) để chống spam giữ kho
+    if upper_method == "POST" and normalized_path == "/api/v1/orders":
+        order_rate_key = _chatbot_rate_key(claims, client_ip)
+        if _is_order_create_rate_limited(order_rate_key):
+            limited = JSONResponse(
+                status_code=429,
+                content={
+                    "code": "RATE_LIMIT_EXCEEDED",
+                    "message": "Bạn đang tạo đơn hàng quá nhanh. Vui lòng thử lại sau ít phút.",
+                    "details": {
+                        "retry_after_seconds": settings.ORDER_CREATE_RATE_LIMIT_WINDOW_SECONDS
+                    },
+                },
+            )
+            limited.headers["X-Request-ID"] = request_id
+            limited.headers["Retry-After"] = str(
+                settings.ORDER_CREATE_RATE_LIMIT_WINDOW_SECONDS
+            )
+            return limited
+        _record_order_create_event(order_rate_key)
 
     upstream_headers = build_upstream_headers(request, request_id, claims)
     response = await _send_upstream_request(
@@ -344,8 +392,44 @@ async def proxy_inventory(path: str, request: Request) -> Response:  # noqa: ARG
     tags=["Order Proxy"],
     summary="Chuyển tiếp các yêu cầu đơn hàng sang Order Service (:8004)",
 )
-async def proxy_orders(request: Request, path: str = "") -> Response:  # noqa: ARG001
+async def proxy_orders(request: Request, path: str = "") -> Response:
     """Định tuyến mọi request `/api/v1/orders` và `/api/v1/orders/*` sang `order-service`."""
+    if request.method.upper() == "GET" and path.rstrip("/").endswith("/events"):
+        request_id = request.headers.get("x-request-id") or str(uuid4())
+        claims, auth_error = verify_jwt_from_request(request, require_token=True)
+        if auth_error is not None:
+            auth_error.headers["X-Request-ID"] = request_id
+            return auth_error
+        headers = build_upstream_headers(request, request_id, claims)
+        return await forward_order_events_stream(
+            request=request,
+            upstream_base_url=settings.ORDER_SERVICE_URL,
+            request_id=request_id,
+            headers=headers,
+            hop_headers=HOP_BY_HOP_HEADERS,
+            http_client_factory=httpx.AsyncClient,
+        )
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.ORDER_SERVICE_URL,
+        service_label="order-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/notifications",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Notification Proxy"],
+    summary="Chuyển tiếp yêu cầu thông báo in-app sang Order Service (:8004)",
+)
+@app.api_route(
+    "/api/v1/notifications/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Notification Proxy"],
+    summary="Chuyển tiếp các yêu cầu thông báo in-app sang Order Service (:8004)",
+)
+async def proxy_notifications(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/notifications` và `/api/v1/notifications/*` sang `order-service`."""
     return await forward_request(
         request=request,
         upstream_base_url=settings.ORDER_SERVICE_URL,

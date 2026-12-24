@@ -35,6 +35,20 @@ class OrderSettings(BaseSettings):
     # Tham số nghiệp vụ mặc định theo SRS (BR-06, FR-D09)
     ORDER_PAYMENT_TTL_MINUTES: int = 15
 
+    # Cấu hình Gmail SMTP gửi hóa đơn điện tử bất đồng bộ (Outbox Worker)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_NAME: str = "Fresh Orchard FruitStore"
+
+    # Cấu hình Outbox Worker & luồng SSE thông báo thanh toán
+    NOTIFY_WORKER_ENABLED: bool = True
+    NOTIFY_POLL_SECONDS: int = 5
+    NOTIFY_MAX_ATTEMPTS: int = 6
+    ORDER_EVENTS_MAX_SECONDS: int = 1200
+    ORDER_EVENTS_HEARTBEAT_SECONDS: int = 10
+
     # Tham số nghiệp vụ Khách hàng thân thiết, VIP & Tri ân
     LOYALTY_VND_PER_POINT: int = 10000
     LOYALTY_POINT_VALUE_VND: int = 1000

@@ -62,6 +62,9 @@ from app.schemas.order import (
 )
 from app.services.coupon_service import CouponService, EvaluatedCoupon
 from app.services.loyalty_service import LoyaltyService
+from app.services.notification_service import NotificationService
+from app.services.order_event_bus import order_event_bus
+from app.services.order_limit_service import OrderLimitService
 
 logger = logging.getLogger("order-service")
 
@@ -98,6 +101,8 @@ class OrderService:
         self.repo = OrderRepository(session)
         self.loyalty_service = LoyaltyService(session)
         self.coupon_service = CouponService(session)
+        self.notification_service = NotificationService(session)
+        self.limit_service = OrderLimitService(session)
         self._http_client = http_client
 
     # =========================================================================
@@ -1039,6 +1044,18 @@ class OrderService:
         total_amount = self._quantize_money(
             subtotal - discount_amount + effective_shipping_fee
         )
+
+        # Kiểm tra giới hạn đơn hàng TRƯỚC khi giữ kho FEFO (không khóa tồn kho oan)
+        await self.limit_service.enforce_pre_reservation(
+            payload=payload,
+            actor=actor,
+            customer=customer_obj,
+            merged_quantities=merged_quantities,
+            catalog_map=catalog_map,
+            total_amount=total_amount,
+            order_repo=self.repo,
+        )
+
         order_id = uuid4()
 
         # Gọi Inventory Service giữ hàng FEFO trước khi lưu đơn hàng
@@ -1424,6 +1441,16 @@ class OrderService:
                 now=now,
             )
         await self.session.commit()
+        order_event_bus.publish(
+            order.id,
+            {
+                "type": "order_closed",
+                "order_id": str(order.id),
+                "order_code": order.order_code,
+                "status": order.status,
+                "payment_status": order.payment_status,
+            },
+        )
 
         updated = await self.repo.get_order_by_id(order.id)
         return self._to_order_detail(updated or order)
@@ -1484,6 +1511,18 @@ class OrderService:
 
         if expired_ids:
             await self.session.commit()
+            for exp_order in overdue_orders:
+                if exp_order.id in expired_ids:
+                    order_event_bus.publish(
+                        exp_order.id,
+                        {
+                            "type": "order_closed",
+                            "order_id": str(exp_order.id),
+                            "order_code": exp_order.order_code,
+                            "status": exp_order.status,
+                            "payment_status": exp_order.payment_status,
+                        },
+                    )
 
         return ExpireOverdueOrdersResponse(
             expired_count=len(expired_ids),
@@ -1573,7 +1612,29 @@ class OrderService:
             actor_id=payload.performed_by_user_id,
             now=now,
         )
+        await self.notification_service.enqueue_payment_succeeded_in_tx(
+            order=order,
+            payment_id=payload.payment_id,
+            amount=payload.amount,
+            method=payload.method,
+            provider_transaction_id=payload.provider_transaction_id,
+            paid_at=payload.paid_at or now,
+        )
         await self.session.commit()
+        order_event_bus.publish(
+            order.id,
+            {
+                "type": "order_paid",
+                "order_id": str(order.id),
+                "order_code": order.order_code,
+                "status": order.status,
+                "payment_status": order.payment_status,
+                "total_amount": f"{order.total_amount:.2f}",
+                "points_earned": int(order.points_earned or 0),
+                "payment_id": str(payload.payment_id),
+                "method": payload.method,
+            },
+        )
 
         updated = await self.repo.get_order_by_id(order.id)
         return self._to_order_detail(updated or order)
@@ -1642,6 +1703,16 @@ class OrderService:
             now=now,
         )
         await self.session.commit()
+        order_event_bus.publish(
+            order.id,
+            {
+                "type": "order_failed",
+                "order_id": str(order.id),
+                "order_code": order.order_code,
+                "status": order.status,
+                "payment_status": order.payment_status,
+            },
+        )
 
         updated = await self.repo.get_order_by_id(order.id)
         return self._to_order_detail(updated or order)

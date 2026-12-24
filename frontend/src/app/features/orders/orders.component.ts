@@ -13,11 +13,13 @@ import { FormsModule } from '@angular/forms';
 import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
 import { AuthService } from '../../core/services/auth.service';
 import {
+  CustomerTier,
   Order,
   OrderService,
   OrderStatus,
   OrderStatusHistory
 } from '../../core/services/order.service';
+import { OrderLimitService } from '../../core/services/order-limit.service';
 import { ToastService } from '../../core/services/toast.service';
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
@@ -39,6 +41,25 @@ export class OrdersComponent implements OnInit {
   canManageOrders = computed(() =>
     this.authService.hasRole('STAFF', 'MANAGER', 'ADMIN')
   );
+  canEditOrderLimits = computed(() =>
+    this.authService.hasRole('MANAGER', 'ADMIN')
+  );
+
+  // Cấu hình giới hạn đơn hàng (chỉ MANAGER / ADMIN)
+  readonly allTiers: CustomerTier[] = ['STANDARD', 'SILVER', 'GOLD', 'VIP'];
+  showLimitsModal = signal(false);
+  isLoadingLimits = signal(false);
+  isSavingLimits = signal(false);
+  limitsError = signal('');
+  limitForm = {
+    online_max_amount: '10000000.00',
+    online_vip_max_amount: '30000000.00',
+    vip_tiers: ['GOLD', 'VIP'] as CustomerTier[],
+    pos_max_amount: '50000000.00',
+    max_line_items: 30,
+    online_max_weight_kg: '50.000',
+    max_pending_orders_per_customer: 2
+  };
 
   // Danh sách đơn hàng & phân trang
   orders = signal<Order[]>([]);
@@ -74,8 +95,79 @@ export class OrdersComponent implements OnInit {
   constructor(
     public authService: AuthService,
     private orderService: OrderService,
+    private orderLimitService: OrderLimitService,
     private toastService: ToastService
   ) {}
+
+  openLimitsModal(): void {
+    this.limitsError.set('');
+    this.showLimitsModal.set(true);
+    this.isLoadingLimits.set(true);
+    this.orderLimitService.getLimits().subscribe({
+      next: cfg => {
+        this.limitForm = {
+          online_max_amount: cfg.online_max_amount,
+          online_vip_max_amount: cfg.online_vip_max_amount,
+          vip_tiers: [...(cfg.vip_tiers || ['GOLD', 'VIP'])],
+          pos_max_amount: cfg.pos_max_amount,
+          max_line_items: cfg.max_line_items,
+          online_max_weight_kg: cfg.online_max_weight_kg,
+          max_pending_orders_per_customer: cfg.max_pending_orders_per_customer
+        };
+        this.isLoadingLimits.set(false);
+      },
+      error: err => {
+        this.limitsError.set(err?.error?.message || 'Không thể tải cấu hình giới hạn đơn hàng.');
+        this.isLoadingLimits.set(false);
+      }
+    });
+  }
+
+  closeLimitsModal(): void {
+    this.showLimitsModal.set(false);
+  }
+
+  toggleVipTier(tier: CustomerTier): void {
+    const idx = this.limitForm.vip_tiers.indexOf(tier);
+    if (idx >= 0) {
+      this.limitForm.vip_tiers = this.limitForm.vip_tiers.filter(t => t !== tier);
+    } else {
+      this.limitForm.vip_tiers = [...this.limitForm.vip_tiers, tier];
+    }
+  }
+
+  saveOrderLimits(): void {
+    if (this.isSavingLimits()) return;
+    this.limitsError.set('');
+    const onlineMax = Number(this.limitForm.online_max_amount);
+    const vipMax = Number(this.limitForm.online_vip_max_amount);
+    if (!Number.isFinite(onlineMax) || onlineMax <= 0 || !Number.isFinite(vipMax) || vipMax < onlineMax) {
+      this.limitsError.set('Trần VIP/GOLD phải lớn hơn hoặc bằng trần online thường (và > 0).');
+      return;
+    }
+    this.isSavingLimits.set(true);
+    this.orderLimitService
+      .updateLimits({
+        online_max_amount: String(this.limitForm.online_max_amount),
+        online_vip_max_amount: String(this.limitForm.online_vip_max_amount),
+        vip_tiers: this.limitForm.vip_tiers,
+        pos_max_amount: String(this.limitForm.pos_max_amount),
+        max_line_items: Number(this.limitForm.max_line_items),
+        online_max_weight_kg: String(this.limitForm.online_max_weight_kg),
+        max_pending_orders_per_customer: Number(this.limitForm.max_pending_orders_per_customer)
+      })
+      .subscribe({
+        next: () => {
+          this.isSavingLimits.set(false);
+          this.showLimitsModal.set(false);
+          this.toastService.success('Đã lưu cấu hình giới hạn đơn hàng.');
+        },
+        error: err => {
+          this.isSavingLimits.set(false);
+          this.limitsError.set(err?.error?.message || 'Không thể lưu cấu hình giới hạn đơn hàng.');
+        }
+      });
+  }
 
   ngOnInit(): void {
     this.loadOrders(1);
@@ -133,7 +225,9 @@ export class OrdersComponent implements OnInit {
 
   @HostListener('document:keydown.escape')
   onEscapeKey(): void {
-    if (this.showActionModal()) {
+    if (this.showLimitsModal()) {
+      this.closeLimitsModal();
+    } else if (this.showActionModal()) {
       this.closeActionModal();
     } else if (this.showDrawer()) {
       this.closeDrawer();

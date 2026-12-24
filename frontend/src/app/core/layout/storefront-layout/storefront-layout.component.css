@@ -449,6 +449,11 @@
   color: var(--color-info);
 }
 
+.sf-notif-pill.payment {
+  background: #dcfce7;
+  color: #166534;
+}
+
 .sf-notif-dot {
   width: 8px;
   height: 8px;

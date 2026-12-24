@@ -37,3 +37,8 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """Dependency cung cấp `AsyncSession` kết nối tới `fruitstore_order_db`."""
     async with AsyncSessionLocal() as session:
         yield session
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Dependency trả về session factory để luồng SSE mở/đóng session ngắn hạn."""
+    return AsyncSessionLocal

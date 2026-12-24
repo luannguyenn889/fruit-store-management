@@ -98,7 +98,7 @@
                 @if (notificationService.isLoading() && notificationService.notifications().length === 0) {
                   <p class="sf-notif-empty">Đang cập nhật thông báo...</p>
                 } @else if (notificationService.notifications().length === 0) {
-                  <p class="sf-notif-empty">Chưa có thông báo khuyến mãi mới.</p>
+                  <p class="sf-notif-empty">Chưa có thông báo mới.</p>
                 } @else {
                   @for (item of notificationService.notifications(); track item.id) {
                     <button
@@ -108,7 +108,7 @@
                       (click)="openNotification(item)"
                     >
                       <div class="sf-notif-item-top">
-                        <span class="sf-notif-pill" [class.urgent]="item.urgent" [class.bday]="item.kind === 'birthday'" [class.vip]="item.kind === 'vip'">
+                        <span class="sf-notif-pill" [class.payment]="item.kind === 'payment'" [class.urgent]="item.urgent && item.kind !== 'payment'" [class.bday]="item.kind === 'birthday'" [class.vip]="item.kind === 'vip'">
                           {{ item.badgeText }}
                         </span>
                         @if (!item.read) {

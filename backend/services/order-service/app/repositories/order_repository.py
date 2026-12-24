@@ -38,13 +38,17 @@ class OrderRepository:
     # =========================================================================
     # 1. TRUY VẤN KHÁCH HÀNG & ĐỊA CHỈ (CUSTOMERS - FR-D04)
     # =========================================================================
-    async def get_customer_by_id(self, customer_id: UUID) -> Optional[Customer]:
+    async def get_customer_by_id(
+        self, customer_id: UUID, for_update: bool = False
+    ) -> Optional[Customer]:
         """Tìm khách hàng theo UUID kèm danh sách địa chỉ giao hàng."""
         stmt = (
             select(Customer)
             .options(selectinload(Customer.addresses))
             .where(Customer.id == customer_id)
         )
+        if for_update and self._supports_row_lock():
+            stmt = stmt.with_for_update()
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -310,6 +314,24 @@ class OrderRepository:
         if self._supports_row_lock():
             stmt = stmt.with_for_update()
 
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_pending_online_orders_by_customer(
+        self, customer_id: UUID
+    ) -> List[Order]:
+        """Lấy các đơn ONLINE đang `PENDING_PAYMENT` của một khách hàng (chống spam giữ kho)."""
+        stmt = (
+            select(Order)
+            .where(
+                and_(
+                    Order.customer_id == customer_id,
+                    Order.channel == "ONLINE",
+                    Order.status == "PENDING_PAYMENT",
+                )
+            )
+            .order_by(Order.created_at.desc())
+        )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
