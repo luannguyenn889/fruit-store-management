@@ -291,6 +291,15 @@
                           >
                             Điều chỉnh
                           </button>
+                          @if (canManageExpiry()) {
+                            <button
+                              type="button"
+                              class="table-action-btn"
+                              (click)="openLotActionModal(lot, 'expiry')"
+                            >
+                              Sửa HSD
+                            </button>
+                          }
                         } @else {
                           <span class="muted-text">Đã hết lô</span>
                         }
@@ -566,7 +575,9 @@
           {{
             lotActionMode() === 'wastage'
               ? 'Ghi nhận hao hụt lô hàng'
-              : 'Điều chỉnh tồn kho kiểm kê'
+              : lotActionMode() === 'expiry'
+                ? 'Sửa hạn sử dụng lô hàng'
+                : 'Điều chỉnh tồn kho kiểm kê'
           }}
         </h3>
         <button type="button" class="modal-close" aria-label="Đóng" (click)="closeLotActionModal()">
@@ -630,6 +641,31 @@
                 class="textarea-input"
               ></textarea>
             </div>
+          } @else if (lotActionMode() === 'expiry') {
+            <div class="form-group">
+              <label for="expiry-new-date-input" class="field-label">
+                Hạn sử dụng mới <span class="required-mark">*</span>
+              </label>
+              <input
+                id="expiry-new-date-input"
+                type="date"
+                [(ngModel)]="expiryNewDate"
+                class="text-input"
+              />
+            </div>
+
+            <div class="form-group">
+              <label for="expiry-reason-input" class="field-label">
+                Lý do sửa hạn sử dụng <span class="required-mark">*</span>
+              </label>
+              <textarea
+                id="expiry-reason-input"
+                rows="3"
+                [(ngModel)]="expiryReason"
+                placeholder="Ví dụ: Nhân viên nhập nhầm ngày trên bao bì khi nhận hàng PO..."
+                class="textarea-input"
+              ></textarea>
+            </div>
           } @else {
             <div class="form-group">
               <label for="adjust-qty-input" class="field-label">
@@ -677,6 +713,14 @@
                 <strong>{{ wastageReasonType === 'WASTE_EXPIRED' ? 'Hết hạn sử dụng' : 'Hư hỏng / Dập nát' }}</strong>.
               </p>
               <p class="confirm-desc">Ghi chú: "{{ wastageNote.trim() }}"</p>
+            } @else if (lotActionMode() === 'expiry') {
+              <p class="confirm-desc">
+                Bạn sắp sửa hạn sử dụng lô <strong>{{ lot.lot_code }}</strong>
+                từ <strong>{{ lot.expiry_date | date: 'dd/MM/yyyy' }}</strong> thành
+                <strong>{{ expiryNewDate | date: 'dd/MM/yyyy' }}</strong>.
+                Trạng thái FEFO của lô sẽ được tính toán lại tự động.
+              </p>
+              <p class="confirm-desc">Lý do: "{{ expiryReason.trim() }}"</p>
             } @else {
               <p class="confirm-desc">
                 Bạn sắp điều chỉnh tồn còn lại của lô <strong>{{ lot.lot_code }}</strong>

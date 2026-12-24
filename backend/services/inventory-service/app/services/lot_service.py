@@ -20,6 +20,7 @@ from app.schemas.lot import (
     AdjustmentCreateRequest,
     ExpireOverdueResponse,
     ExpiringLotsResponse,
+    LotExpiryUpdateRequest,
     LotListResponse,
     LotResponse,
     ProductStockSummary,
@@ -459,6 +460,63 @@ class LotService:
                 performed_by_user_id=actor.id if actor else None,
             )
             self.repo.add_movement(movement)
+
+        await self.session.commit()
+        await self.session.refresh(lot)
+
+        return self._to_lot_response(lot, today)
+
+    async def update_lot_expiry(
+        self, lot_id: UUID, req: LotExpiryUpdateRequest, actor: Actor
+    ) -> LotResponse:
+        lot = await self.repo.get_by_id(lot_id, for_update=True)
+        if not lot:
+            raise AppError(
+                status_code=404,
+                code="LOT_NOT_FOUND",
+                message=f"Khong tim thay lo hang {lot_id}.",
+            )
+
+        if lot.status == "DEPLETED":
+            raise AppError(
+                status_code=400,
+                code="LOT_DEPLETED",
+                message="Không thể sửa hạn sử dụng của lô hàng đã xuất hết (DEPLETED).",
+            )
+
+        clean_reason = req.reason.strip()
+        if len(clean_reason) < 3:
+            raise AppError(
+                status_code=400,
+                code="REASON_REQUIRED",
+                message="Vui lòng nhập lý do sửa hạn sử dụng (tối thiểu 3 ký tự).",
+            )
+
+        if req.expiry_date == lot.expiry_date:
+            raise AppError(
+                status_code=400,
+                code="EXPIRY_DATE_UNCHANGED",
+                message="Hạn sử dụng mới trùng với hạn sử dụng hiện tại.",
+            )
+
+        old_expiry = lot.expiry_date
+        lot.expiry_date = req.expiry_date
+        today = date.today()
+        self._refresh_lot_status(lot, today)
+
+        movement = StockMovement(
+            lot_id=lot.id,
+            movement_type="ADJUSTMENT",
+            quantity_change=Decimal("0.000"),
+            unit_cost_snapshot=lot.unit_cost,
+            reference_type="MANUAL_EXPIRY_UPDATE",
+            reason=(
+                f"Sửa HSD lô {lot.lot_code}: "
+                f"{old_expiry.isoformat()} -> {req.expiry_date.isoformat()} | Lý do: {clean_reason}"
+            ),
+            performed_by_user_id=actor.id,
+        )
+        self.repo.add_movement(movement)
 
         await self.session.commit()
         await self.session.refresh(lot)
