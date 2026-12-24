@@ -115,6 +115,11 @@ class AdjustmentCreateRequest(BaseModel):
     reason: str = Field(..., min_length=1)
 
 
+class LotExpiryUpdateRequest(BaseModel):
+    expiry_date: date
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
 class StockMovementResponse(BaseModel):
     id: UUID
     lot_id: UUID

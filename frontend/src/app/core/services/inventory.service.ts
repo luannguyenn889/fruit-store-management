@@ -491,4 +491,13 @@ export class InventoryService {
       headers: this.authService.getAuthHeaders()
     });
   }
+
+  updateLotExpiry(
+    lotId: string,
+    payload: { expiry_date: string; reason: string }
+  ): Observable<StockLot> {
+    return this.http.patch<StockLot>(`${this.apiUrl}/lots/${lotId}/expiry`, payload, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
 }

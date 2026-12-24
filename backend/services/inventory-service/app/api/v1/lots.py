@@ -13,6 +13,7 @@ from app.schemas.lot import (
     AdjustmentCreateRequest,
     ExpireOverdueResponse,
     ExpiringLotsResponse,
+    LotExpiryUpdateRequest,
     LotListResponse,
     LotResponse,
     ReservationCreateRequest,
@@ -25,6 +26,7 @@ from app.services.lot_service import LotService
 
 require_inventory_read = require_roles('WAREHOUSE', 'MANAGER', 'STAFF', 'ADMIN')
 require_inventory_write = require_roles('WAREHOUSE', 'MANAGER', 'ADMIN')
+require_inventory_manager = require_roles('MANAGER', 'ADMIN')
 
 router = APIRouter(prefix='/inventory', dependencies=[Depends(verify_internal_key)])
 
@@ -194,6 +196,22 @@ async def adjust_stock(
 ) -> LotResponse:
     service = LotService(session)
     return await service.adjust_stock(lot_id=lot_id, req=request_data, actor=actor)
+
+
+@router.patch(
+    "/lots/{lot_id}/expiry",
+    response_model=LotResponse,
+    tags=["Lots"],
+    summary="Sua han su dung lo hang (chi MANAGER/ADMIN)",
+)
+async def update_lot_expiry(
+    lot_id: UUID,
+    request_data: LotExpiryUpdateRequest,
+    actor: Actor = Depends(require_inventory_manager),
+    session: AsyncSession = Depends(get_db),
+) -> LotResponse:
+    service = LotService(session)
+    return await service.update_lot_expiry(lot_id=lot_id, req=request_data, actor=actor)
 
 
 @router.get(

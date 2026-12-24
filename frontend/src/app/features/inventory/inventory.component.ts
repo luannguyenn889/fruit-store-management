@@ -27,7 +27,7 @@ import { PaginationComponent } from '../../shared/components/pagination/paginati
 import { SkeletonLoaderComponent } from '../../shared/components/skeleton-loader/skeleton-loader.component';
 
 export type InventoryTab = 'lots' | 'summary' | 'movements';
-export type LotActionMode = 'wastage' | 'adjust';
+export type LotActionMode = 'wastage' | 'adjust' | 'expiry';
 
 @Component({
   selector: 'app-inventory',
@@ -46,6 +46,10 @@ export class InventoryComponent implements OnInit {
   // Phân quyền: WAREHOUSE, MANAGER, ADMIN được ghi hao hụt/điều chỉnh; STAFF chỉ đọc
   canWriteInventory = computed(() =>
     this.authService.hasRole('WAREHOUSE', 'MANAGER', 'ADMIN')
+  );
+  // Chỉ MANAGER / ADMIN được sửa hạn sử dụng lô hàng đã nhập
+  canManageExpiry = computed(() =>
+    this.authService.hasRole('MANAGER', 'ADMIN')
   );
 
   // Tab đang chọn
@@ -108,6 +112,10 @@ export class InventoryComponent implements OnInit {
   wastageQuantity = '';
   wastageReasonType: WastageReasonType = 'WASTE_DAMAGED';
   wastageNote = '';
+
+  // Trường form Sửa hạn sử dụng (chỉ MANAGER/ADMIN)
+  expiryNewDate = '';
+  expiryReason = '';
 
   // Trường form Điều chỉnh kiểm kê
   adjustActualQuantity = '';
@@ -305,6 +313,9 @@ export class InventoryComponent implements OnInit {
       this.wastageQuantity = '';
       this.wastageReasonType = lot.is_expired ? 'WASTE_EXPIRED' : 'WASTE_DAMAGED';
       this.wastageNote = '';
+    } else if (mode === 'expiry') {
+      this.expiryNewDate = (lot.expiry_date || '').slice(0, 10);
+      this.expiryReason = '';
     } else {
       this.adjustActualQuantity = lot.quantity_remaining;
       this.adjustReason = '';
@@ -343,6 +354,21 @@ export class InventoryComponent implements OnInit {
       }
       if (!this.wastageNote.trim()) {
         this.toastService.warning('Vui lòng nhập ghi chú chi tiết cho phiếu hao hụt.');
+        return;
+      }
+    } else if (this.lotActionMode() === 'expiry') {
+      const nextDate = this.expiryNewDate.trim();
+      const currentDate = (lot.expiry_date || '').slice(0, 10);
+      if (!nextDate) {
+        this.toastService.warning('Vui lòng chọn hạn sử dụng mới.');
+        return;
+      }
+      if (nextDate === currentDate) {
+        this.toastService.warning('Hạn sử dụng mới trùng với hạn sử dụng hiện tại.');
+        return;
+      }
+      if (this.expiryReason.trim().length < 3) {
+        this.toastService.warning('Vui lòng nhập lý do sửa hạn sử dụng (tối thiểu 3 ký tự).');
         return;
       }
     } else {
@@ -397,6 +423,28 @@ export class InventoryComponent implements OnInit {
             this.isSubmittingAction.set(false);
             this.toastService.error(
               err?.error?.message || err?.error?.detail || 'Không thể ghi nhận hao hụt lô hàng.'
+            );
+          }
+        });
+    } else if (this.lotActionMode() === 'expiry') {
+      this.inventoryService
+        .updateLotExpiry(lot.id, {
+          expiry_date: this.expiryNewDate.trim(),
+          reason: this.expiryReason.trim()
+        })
+        .subscribe({
+          next: updated => {
+            this.isSubmittingAction.set(false);
+            this.showLotActionModal.set(false);
+            this.toastService.success(
+              `Đã cập nhật hạn sử dụng lô ${updated.lot_code} thành ${updated.expiry_date}.`
+            );
+            this.refreshAll();
+          },
+          error: err => {
+            this.isSubmittingAction.set(false);
+            this.toastService.error(
+              err?.error?.message || err?.error?.detail || 'Không thể sửa hạn sử dụng lô hàng.'
             );
           }
         });
