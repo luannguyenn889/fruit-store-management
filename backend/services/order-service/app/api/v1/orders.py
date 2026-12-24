@@ -17,15 +17,20 @@ Nhiệm vụ: Mở các REST API endpoints cho phân hệ Đơn hàng (`orders`)
             + `POST /orders/internal/{order_id}/mark-refunded`
 """
 
+import asyncio
 from datetime import date
-from typing import List, Optional
+import json
+import time
+from typing import AsyncIterator, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import settings
 from app.core.deps import Actor, require_roles, verify_internal_key
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.schemas.order import (
     ExpireOverdueOrdersResponse,
     InternalMarkFailedRequest,
@@ -34,10 +39,14 @@ from app.schemas.order import (
     OrderCancelRequest,
     OrderCreateRequest,
     OrderDetailResponse,
+    OrderLimitSettingsResponse,
+    OrderLimitSettingsUpdate,
     OrderListResponse,
     OrderStatusHistoryResponse,
     OrderStatusUpdateRequest,
 )
+from app.services.order_event_bus import order_event_bus
+from app.services.order_limit_service import OrderLimitService
 from app.services.order_service import OrderService
 
 require_order_read_or_create = require_roles("STAFF", "MANAGER", "ADMIN", "CUSTOMER")
@@ -59,6 +68,35 @@ def _extract_request_id(request: Request) -> Optional[str]:
 # =============================================================================
 # 1. CÁC ENDPOINT TĨNH & NỘI BỘ ORDER <-> PAYMENT (ĐĂNG KÝ TRƯỚC /{order_id})
 # =============================================================================
+@router.get(
+    "/limits",
+    response_model=OrderLimitSettingsResponse,
+    summary="Lấy cấu hình giới hạn đơn hàng hiện hành",
+)
+async def get_order_limits(
+    _actor: Actor = Depends(require_order_read_or_create),
+    session: AsyncSession = Depends(get_db),
+) -> OrderLimitSettingsResponse:
+    """Cho phép Frontend cảnh báo sớm trần tiền/SKU/khối lượng cho khách hàng & thu ngân."""
+    service = OrderLimitService(session)
+    return await service.get_settings_response()
+
+
+@router.put(
+    "/limits",
+    response_model=OrderLimitSettingsResponse,
+    summary="Cập nhật cấu hình giới hạn đơn hàng (MANAGER/ADMIN)",
+)
+async def update_order_limits(
+    payload: OrderLimitSettingsUpdate,
+    actor: Actor = Depends(require_order_admin_ops),
+    session: AsyncSession = Depends(get_db),
+) -> OrderLimitSettingsResponse:
+    """Quản lý hoặc Admin chỉnh sửa trần giá trị, số SKU, khối lượng và đơn chờ thanh toán."""
+    service = OrderLimitService(session)
+    return await service.update_settings(payload=payload, actor=actor)
+
+
 @router.post(
     "/expire-overdue",
     response_model=ExpireOverdueOrdersResponse,
@@ -225,6 +263,111 @@ async def list_orders(
         search=keyword,
         page=page,
         limit=limit,
+    )
+
+
+def _format_sse(event_name: str, data: dict) -> bytes:
+    return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode(
+        "utf-8"
+    )
+
+
+def _order_snapshot_payload(order: OrderDetailResponse) -> dict:
+    return {
+        "order_id": str(order.id),
+        "order_code": order.order_code,
+        "status": order.status,
+        "payment_status": order.payment_status,
+        "total_amount": f"{order.total_amount:.2f}",
+        "points_earned": int(order.points_earned or 0),
+    }
+
+
+@router.get(
+    "/{order_id}/events",
+    summary="Luồng SSE theo dõi trạng thái thanh toán đơn hàng theo thời gian thực",
+)
+async def stream_order_events(
+    order_id: UUID,
+    request: Request,
+    actor: Actor = Depends(require_order_read_or_create),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> StreamingResponse:
+    """
+    Mở luồng SSE đẩy sự kiện `order_paid` / `order_failed` / `order_closed` ngay khi commit
+    thông qua `OrderEventBus` in-process, kèm kiểm tra lại DB định kỳ làm lưới an toàn.
+    Luôn mở/đóng session DB ngắn hạn để không chiếm connection pool khi giữ stream lâu.
+    """
+    queue = order_event_bus.subscribe(order_id)
+    try:
+        async with session_factory() as session:
+            order = await OrderService(session).get_order(order_id=order_id, actor=actor)
+    except Exception:
+        order_event_bus.unsubscribe(order_id, queue)
+        raise
+
+    snapshot = _order_snapshot_payload(order)
+
+    async def event_generator() -> AsyncIterator[bytes]:
+        deadline = time.monotonic() + settings.ORDER_EVENTS_MAX_SECONDS
+        try:
+            yield _format_sse("snapshot", snapshot)
+
+            if snapshot["payment_status"] == "PAID":
+                yield _format_sse("order_paid", {**snapshot, "type": "order_paid"})
+                return
+            if snapshot["status"] in ("CANCELLED", "EXPIRED") or snapshot[
+                "payment_status"
+            ] == "FAILED":
+                yield _format_sse("order_closed", {**snapshot, "type": "order_closed"})
+                return
+
+            while time.monotonic() < deadline:
+                if await request.is_disconnected():
+                    return
+                timeout = max(
+                    0.5,
+                    min(
+                        float(settings.ORDER_EVENTS_HEARTBEAT_SECONDS),
+                        deadline - time.monotonic(),
+                    ),
+                )
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=timeout)
+                    event_type = str(event.get("type") or "order_updated")
+                    yield _format_sse(event_type, event)
+                    if event_type in ("order_paid", "order_failed", "order_closed"):
+                        return
+                except TimeoutError:
+                    yield b": ping\n\n"
+                    async with session_factory() as poll_session:
+                        latest = await OrderService(poll_session).get_order(
+                            order_id=order_id, actor=actor
+                        )
+                    latest_data = _order_snapshot_payload(latest)
+                    if latest_data["payment_status"] == "PAID":
+                        yield _format_sse(
+                            "order_paid", {**latest_data, "type": "order_paid"}
+                        )
+                        return
+                    if (
+                        latest_data["status"] in ("CANCELLED", "EXPIRED")
+                        or latest_data["payment_status"] == "FAILED"
+                    ):
+                        yield _format_sse(
+                            "order_closed", {**latest_data, "type": "order_closed"}
+                        )
+                        return
+        finally:
+            order_event_bus.unsubscribe(order_id, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

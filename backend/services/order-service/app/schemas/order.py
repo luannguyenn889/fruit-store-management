@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import List, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 OrderChannelLiteral = Literal["POS", "ONLINE"]
 CustomerTierLiteral = Literal["STANDARD", "SILVER", "GOLD", "VIP"]
@@ -309,7 +309,8 @@ class OrderCreateRequest(BaseModel):
     items: List[OrderItemCreate] = Field(
         ...,
         min_length=1,
-        description="Danh sách sản phẩm trong đơn (ít nhất 1 dòng).",
+        max_length=200,
+        description="Danh sách sản phẩm trong đơn (ít nhất 1 dòng, tối đa 200 dòng cứng).",
     )
 
     @field_validator("shipping_address_snapshot", "note", "idempotency_key")
@@ -515,3 +516,62 @@ class InternalMarkRefundedRequest(BaseModel):
         if not cleaned:
             raise ValueError("Lý do hoàn tiền không được để trống.")
         return cleaned
+
+
+# =============================================================================
+# 4. SCHEMAS CẤU HÌNH GIỚI HẠN ĐƠN HÀNG (ORDER LIMIT SETTINGS)
+# =============================================================================
+class OrderLimitSettingsResponse(BaseModel):
+    """Cấu hình trần giá trị, số SKU, khối lượng và số đơn chờ thanh toán."""
+
+    online_max_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    online_vip_max_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    vip_tiers: List[str] = Field(default_factory=lambda: ["GOLD", "VIP"])
+    pos_max_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    max_line_items: int
+    online_max_weight_kg: Decimal = Field(..., max_digits=10, decimal_places=3)
+    max_pending_orders_per_customer: int
+    updated_by_user_id: Optional[UUID] = None
+    updated_at: datetime
+
+
+class OrderLimitSettingsUpdate(BaseModel):
+    """Payload cập nhật cấu hình giới hạn đơn hàng (chỉ MANAGER/ADMIN)."""
+
+    online_max_amount: Decimal = Field(
+        ..., gt=Decimal("0"), max_digits=14, decimal_places=2
+    )
+    online_vip_max_amount: Decimal = Field(
+        ..., gt=Decimal("0"), max_digits=14, decimal_places=2
+    )
+    vip_tiers: List[CustomerTierLiteral] = Field(
+        default_factory=lambda: ["GOLD", "VIP"]
+    )
+    pos_max_amount: Decimal = Field(
+        ..., gt=Decimal("0"), max_digits=14, decimal_places=2
+    )
+    max_line_items: int = Field(..., ge=1, le=200)
+    online_max_weight_kg: Decimal = Field(
+        ..., gt=Decimal("0"), max_digits=10, decimal_places=3
+    )
+    max_pending_orders_per_customer: int = Field(..., ge=1, le=20)
+
+    @field_validator("vip_tiers")
+    @classmethod
+    def dedupe_vip_tiers(cls, value: List[str]) -> List[str]:
+        seen: set[str] = set()
+        result: List[str] = []
+        for item in value:
+            tier = str(item).upper()
+            if tier not in seen:
+                seen.add(tier)
+                result.append(tier)
+        return result
+
+    @model_validator(mode="after")
+    def validate_vip_cap_gte_standard(self) -> "OrderLimitSettingsUpdate":
+        if self.online_vip_max_amount < self.online_max_amount:
+            raise ValueError(
+                "Trần đơn hàng online cho khách VIP/GOLD phải lớn hơn hoặc bằng trần khách thường."
+            )
+        return self

@@ -84,3 +84,55 @@ CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, cr
 CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_order_items_product ON order_items(product_id);
 
+-- 6. Bảng Hàng đợi Transactional Outbox gửi thông báo thanh toán (IN_APP, EMAIL)
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    event_type VARCHAR(50) NOT NULL,
+    channel VARCHAR(20) NOT NULL CHECK (channel IN ('IN_APP', 'EMAIL')),
+    dedupe_key VARCHAR(150) NOT NULL UNIQUE,
+    order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    customer_id UUID REFERENCES customers(id) ON DELETE SET NULL,
+    payload JSONB NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED', 'SKIPPED')),
+    attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    processed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS ix_notification_outbox_pending ON notification_outbox(status, next_attempt_at);
+
+-- 7. Bảng Thông báo in-app hiển thị trên chuông header
+CREATE TABLE IF NOT EXISTS notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    customer_id UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    user_id UUID,
+    kind VARCHAR(30) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    message TEXT NOT NULL,
+    data JSONB,
+    dedupe_key VARCHAR(150) NOT NULL UNIQUE,
+    read_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_notifications_user_created ON notifications(user_id, created_at DESC);
+
+-- 8. Bảng Cấu hình giới hạn đơn hàng (singleton id = 1)
+CREATE TABLE IF NOT EXISTS order_limit_settings (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    online_max_amount NUMERIC(14, 2) NOT NULL DEFAULT 10000000.00 CHECK (online_max_amount > 0),
+    online_vip_max_amount NUMERIC(14, 2) NOT NULL DEFAULT 30000000.00 CHECK (online_vip_max_amount > 0),
+    vip_tiers JSONB NOT NULL DEFAULT '["GOLD", "VIP"]'::jsonb,
+    pos_max_amount NUMERIC(14, 2) NOT NULL DEFAULT 50000000.00 CHECK (pos_max_amount > 0),
+    max_line_items INT NOT NULL DEFAULT 30 CHECK (max_line_items >= 1),
+    online_max_weight_kg NUMERIC(10, 3) NOT NULL DEFAULT 50.000 CHECK (online_max_weight_kg > 0),
+    max_pending_orders_per_customer INT NOT NULL DEFAULT 2 CHECK (max_pending_orders_per_customer >= 1),
+    updated_by_user_id UUID,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO order_limit_settings (id, vip_tiers)
+VALUES (1, '["GOLD", "VIP"]'::jsonb)
+ON CONFLICT (id) DO NOTHING;
+

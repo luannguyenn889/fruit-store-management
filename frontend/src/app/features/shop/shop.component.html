@@ -571,6 +571,14 @@
                 }}
               </strong>
               <p>Trạng thái hiện tại: {{ orderStatusLabel(order.status) }} · Tổng tiền: {{ formatVnd(order.total_amount) }}.</p>
+              @if ((order.status === 'PAID' || order.status === 'COMPLETED') && (order.points_earned || 0) > 0) {
+                <p class="earn-preview-note">
+                  Bạn vừa được cộng <strong>+{{ order.points_earned }} điểm tích lũy</strong> cho đơn hàng này.
+                </p>
+              }
+              @if (order.status === 'PAID' || order.status === 'COMPLETED') {
+                <p class="summary-hold-note">Hóa đơn điện tử sẽ được gửi qua email (nếu tài khoản có email) và lưu trong chuông thông báo.</p>
+              }
             </div>
             <div class="payment-actions-row">
               <button type="button" class="refresh-order-button" (click)="startNewOrder()">
@@ -849,6 +857,10 @@
             <p class="earn-preview-note">
               Bạn sẽ tích lũy khoảng <strong>+{{ pricingPreview()?.estimated_points_earned }} điểm</strong> sau khi thanh toán thành công.
             </p>
+          }
+
+          @if (cartLimitWarning()) {
+            <p class="checkout-error" role="status">{{ cartLimitWarning() }}</p>
           }
 
           @if (checkoutError()) {

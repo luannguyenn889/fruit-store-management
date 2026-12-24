@@ -24,9 +24,11 @@ from app.db.session import AsyncSessionLocal, get_db
 from app.api.v1.coupons import router as coupons_router
 from app.api.v1.customers import router as customers_router
 from app.api.v1.loyalty import router as loyalty_router
+from app.api.v1.notifications import router as notifications_router
 from app.api.v1.orders import router as orders_router
 from app.services.loyalty_service import LoyaltyService
 from app.services.order_service import OrderService
+from app.workers.notification_worker import process_pending_outbox_batch
 
 logger = logging.getLogger("order-service")
 
@@ -87,19 +89,39 @@ async def _daily_loyalty_maintenance_loop() -> None:
             await asyncio.sleep(3600)
 
 
+async def _notification_outbox_loop() -> None:
+    """Worker nền định kỳ xử lý hàng đợi `notification_outbox` (IN_APP & Gmail SMTP)."""
+    poll_seconds = max(1, int(settings.NOTIFY_POLL_SECONDS))
+    while True:
+        try:
+            await asyncio.sleep(poll_seconds)
+            if not settings.NOTIFY_WORKER_ENABLED:
+                continue
+            async with AsyncSessionLocal() as session:
+                stats = await process_pending_outbox_batch(session)
+                if any(stats.values()):
+                    logger.info("Notification outbox worker: %s", stats)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi khi chạy notification outbox worker: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """
     Vòng đời khởi động/tắt của Order Service.
-    Khởi chạy background task định kỳ dọn đơn quá hạn TTL 15 phút và tác vụ tri ân/hạng hằng ngày.
+    Khởi chạy background task định kỳ dọn đơn quá hạn TTL 15 phút, tác vụ tri ân/hạng hằng ngày
+    và worker gửi thông báo bất đồng bộ từ `notification_outbox`.
     """
     logger.info("Order Service starting up on port %s", settings.PORT)
     expire_task = asyncio.create_task(_expire_overdue_orders_loop())
     loyalty_task = asyncio.create_task(_daily_loyalty_maintenance_loop())
+    notify_task = asyncio.create_task(_notification_outbox_loop())
     try:
         yield
     finally:
-        for task in (expire_task, loyalty_task):
+        for task in (expire_task, loyalty_task, notify_task):
             task.cancel()
             try:
                 await task
@@ -180,3 +202,4 @@ app.include_router(customers_router, prefix=settings.API_V1_STR)
 app.include_router(orders_router, prefix=settings.API_V1_STR)
 app.include_router(coupons_router, prefix=settings.API_V1_STR)
 app.include_router(loyalty_router, prefix=settings.API_V1_STR)
+app.include_router(notifications_router, prefix=settings.API_V1_STR)

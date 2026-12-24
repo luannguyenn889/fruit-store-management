@@ -6,14 +6,37 @@
  */
 
 import { Injectable, computed, effect, signal } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { environment } from '../../../environments/environment';
 import { AuthService } from './auth.service';
 import { Coupon, CouponService } from './coupon.service';
 import { PromotionWalletService } from './promotion-wallet.service';
 
-export type NotificationKind = 'birthday' | 'vip' | 'expiring' | 'flash' | 'combo' | 'promo';
+export type NotificationKind = 'payment' | 'birthday' | 'vip' | 'expiring' | 'flash' | 'combo' | 'promo';
+
+interface ServerNotificationDto {
+  id: string;
+  kind: string;
+  title: string;
+  message: string;
+  data?: Record<string, unknown> | null;
+  read: boolean;
+  read_at?: string | null;
+  created_at: string;
+}
+
+interface ServerNotificationListResponse {
+  items: ServerNotificationDto[];
+  total: number;
+  unread_count: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
 
 export interface NotificationItem {
   id: string;
+  serverId?: string;
   kind: NotificationKind;
   title: string;
   message: string;
@@ -31,18 +54,23 @@ export interface NotificationItem {
 })
 export class NotificationService {
   private readonly readKeyPrefix = 'fruitstore_read_notifs_v1';
+  private readonly apiUrl = `${environment.apiBaseUrl}/notifications`;
   private activeOwnerId: string | null | undefined = undefined;
   private readonly rawItems = signal<Omit<NotificationItem, 'read'>[]>([]);
+  private readonly serverItems = signal<NotificationItem[]>([]);
   private readonly readIds = signal<Set<string>>(new Set());
 
   readonly isLoading = signal(false);
   readonly notifications = computed<NotificationItem[]>(() => {
     const readSet = this.readIds();
-    return this.rawItems().map(item => ({ ...item, read: readSet.has(item.id) }));
+    const couponItems = this.rawItems().map(item => ({ ...item, read: readSet.has(item.id) }));
+    const paymentItems = this.serverItems();
+    return [...paymentItems, ...couponItems].slice(0, 20);
   });
   readonly unreadCount = computed(() => this.notifications().filter(n => !n.read).length);
 
   constructor(
+    private http: HttpClient,
     private authService: AuthService,
     private couponService: CouponService,
     private walletService: PromotionWalletService
@@ -52,6 +80,9 @@ export class NotificationService {
       if (this.activeOwnerId !== userId) {
         this.activeOwnerId = userId;
         this.readIds.set(this.loadReadIds(userId));
+        if (!userId) {
+          this.serverItems.set([]);
+        }
         this.refresh();
       }
     });
@@ -59,6 +90,7 @@ export class NotificationService {
 
   refresh(): void {
     this.isLoading.set(true);
+    const isLoggedIn = this.authService.isLoggedIn();
     const isCustomer = this.authService.hasRole('CUSTOMER');
     const source$ = isCustomer
       ? this.couponService.getAvailableCoupons('ONLINE')
@@ -73,9 +105,54 @@ export class NotificationService {
         this.isLoading.set(false);
       }
     });
+
+    if (isLoggedIn) {
+      this.http
+        .get<ServerNotificationListResponse>(`${this.apiUrl}?limit=12`, {
+          headers: this.authService.getAuthHeaders()
+        })
+        .subscribe({
+          next: res => {
+            const mapped: NotificationItem[] = (res.items || []).map(item => ({
+              id: `srv_${item.id}`,
+              serverId: item.id,
+              kind: 'payment',
+              title: item.title,
+              message: item.message,
+              route: isCustomer ? '/profile' : '/orders',
+              badgeText: 'Thanh toán',
+              urgent: !item.read,
+              read: item.read,
+              createdAt: item.created_at
+            }));
+            this.serverItems.set(mapped);
+          },
+          error: () => {
+            // Không làm gián đoạn chuông khuyến mãi nếu API thông báo tạm lỗi
+          }
+        });
+    } else {
+      this.serverItems.set([]);
+    }
   }
 
   markAsRead(id: string): void {
+    const serverItem = this.serverItems().find(item => item.id === id);
+    if (serverItem?.serverId) {
+      if (serverItem.read) return;
+      this.serverItems.update(list =>
+        list.map(item => (item.id === id ? { ...item, read: true, urgent: false } : item))
+      );
+      this.http
+        .patch(
+          `${this.apiUrl}/${serverItem.serverId}/read`,
+          {},
+          { headers: this.authService.getAuthHeaders() }
+        )
+        .subscribe({ error: () => {} });
+      return;
+    }
+
     if (this.readIds().has(id)) return;
     this.readIds.update(current => {
       const next = new Set(current);
@@ -89,6 +166,15 @@ export class NotificationService {
     const allIds = this.rawItems().map(i => i.id);
     this.readIds.set(new Set(allIds));
     this.persistReadIds();
+
+    if (this.authService.isLoggedIn() && this.serverItems().some(item => !item.read)) {
+      this.serverItems.update(list =>
+        list.map(item => ({ ...item, read: true, urgent: false }))
+      );
+      this.http
+        .post(`${this.apiUrl}/read-all`, {}, { headers: this.authService.getAuthHeaders() })
+        .subscribe({ error: () => {} });
+    }
   }
 
   private buildItems(coupons: Coupon[]): Omit<NotificationItem, 'read'>[] {
@@ -192,6 +278,7 @@ export class NotificationService {
     }
 
     const priority: Record<NotificationKind, number> = {
+      payment: -1,
       birthday: 0,
       expiring: 1,
       vip: 2,
