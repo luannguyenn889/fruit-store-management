@@ -23,12 +23,21 @@ export type OrderStatus =
   | 'EXPIRED';
 export type OrderPaymentStatus = 'UNPAID' | 'PAID' | 'FAILED' | 'REFUNDED';
 
+export type CustomerTier = 'STANDARD' | 'SILVER' | 'GOLD' | 'VIP';
+
 export interface Customer {
   id: string;
   user_id?: string | null;
   full_name: string;
   phone?: string | null;
   email?: string | null;
+  is_loyalty_member?: boolean;
+  loyalty_enrolled_at?: string | null;
+  tier?: CustomerTier | string;
+  total_spent_12m?: string;
+  date_of_birth?: string | null;
+  tier_updated_at?: string | null;
+  tier_expires_at?: string | null;
   loyalty_points: number;
   created_at: string;
   updated_at: string;
@@ -38,6 +47,16 @@ export interface CustomerCreatePayload {
   full_name: string;
   phone?: string;
   email?: string;
+  date_of_birth?: string | null;
+  is_loyalty_member?: boolean;
+}
+
+export interface CustomerUpdatePayload {
+  full_name?: string;
+  phone?: string | null;
+  email?: string | null;
+  date_of_birth?: string | null;
+  is_loyalty_member?: boolean;
 }
 
 export interface CustomerListResponse {
@@ -81,6 +100,13 @@ export interface Order {
   payment_status: OrderPaymentStatus | string;
   subtotal: string;
   discount_amount: string;
+  coupon_id?: string | null;
+  coupon_code_snapshot?: string | null;
+  coupon_discount_amount?: string;
+  tier_discount_amount?: string;
+  points_redeemed?: number;
+  points_discount_amount?: string;
+  points_earned?: number;
   shipping_fee: string;
   total_amount: string;
   shipping_address_snapshot?: string | null;
@@ -111,6 +137,9 @@ export interface PosOrderCreatePayload {
   customer_id?: string | null;
   channel?: OrderChannel;
   discount_amount?: string;
+  coupon_code?: string | null;
+  points_to_redeem?: number;
+  enroll_loyalty?: boolean;
   note?: string;
   idempotency_key: string;
   items: OrderItemCreatePayload[];
@@ -119,6 +148,9 @@ export interface PosOrderCreatePayload {
 export interface OnlineOrderCreatePayload {
   shipping_fee?: string;
   shipping_address_snapshot?: string | null;
+  coupon_code?: string | null;
+  points_to_redeem?: number;
+  enroll_loyalty?: boolean;
   note?: string;
   items: OrderItemCreatePayload[];
 }
@@ -154,12 +186,24 @@ export class OrderService {
   // ===========================================================================
   // KHÁCH HÀNG (CUSTOMERS - FR-D04)
   // ===========================================================================
-  searchCustomers(search = '', page = 1, limit = 20): Observable<CustomerListResponse> {
+  searchCustomers(
+    search = '',
+    page = 1,
+    limit = 20,
+    tier?: string,
+    isLoyaltyMember?: boolean | null
+  ): Observable<CustomerListResponse> {
     let params = new HttpParams()
       .set('page', String(page))
       .set('limit', String(limit));
     if (search.trim()) {
       params = params.set('search', search.trim());
+    }
+    if (tier) {
+      params = params.set('tier', tier);
+    }
+    if (isLoyaltyMember !== undefined && isLoyaltyMember !== null) {
+      params = params.set('is_loyalty_member', String(isLoyaltyMember));
     }
     return this.http.get<CustomerListResponse>(this.customersUrl, {
       headers: this.authService.getAuthHeaders(),
@@ -169,6 +213,12 @@ export class OrderService {
 
   createCustomer(payload: CustomerCreatePayload): Observable<Customer> {
     return this.http.post<Customer>(this.customersUrl, payload, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+
+  updateCustomer(customerId: string, payload: CustomerUpdatePayload): Observable<Customer> {
+    return this.http.patch<Customer>(`${this.customersUrl}/${customerId}`, payload, {
       headers: this.authService.getAuthHeaders()
     });
   }

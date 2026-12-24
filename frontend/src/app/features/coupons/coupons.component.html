@@ -1,0 +1,521 @@
+<!-- ==========================================================================
+     MODULE: features/coupons/coupons.component.html
+     NHIỆM VỤ: Giao diện Quản lý Mã khuyến mãi & Voucher (/coupons).
+     TUÂN THỦ: UI_UX_DESIGN_RULES_FruitStore.md & ui-ux-pro-max (White-first,
+               inline validation, focus-visible, nowrap pills, 4 trạng thái chuẩn).
+     ========================================================================== -->
+
+<app-admin-layout sectionTitle="Bán hàng & Thu ngân" pageTitle="Mã khuyến mãi & Voucher">
+  <div class="coupons-page">
+    <!-- HEADER & HÀNH ĐỘNG CHÍNH -->
+    <header class="page-head">
+      <div>
+        <h1 class="page-heading">Quản lý Mã khuyến mãi</h1>
+        <p class="page-desc">
+          Thiết lập mã giảm %, giảm tiền cố định, freeship, combo và theo dõi lượt giữ/dùng thực tế theo vòng đời đơn hàng.
+        </p>
+      </div>
+      @if (canManageCoupons()) {
+        <div class="head-actions">
+          <button
+            type="button"
+            class="secondary-btn"
+            [disabled]="isRunningBirthdayJob()"
+            (click)="triggerBirthdayJob()"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M20 12v10H4V12"/>
+              <path d="M2 7h20v5H2z"/>
+              <path d="M12 22V7"/>
+              <path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/>
+              <path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/>
+            </svg>
+            {{ isRunningBirthdayJob() ? 'Đang quét...' : 'Quét voucher sinh nhật' }}
+          </button>
+          <button type="button" class="primary-btn" (click)="openCreateModal()">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            Tạo mã khuyến mãi
+          </button>
+        </div>
+      }
+    </header>
+
+    <!-- BỘ LỌC -->
+    <section class="filter-card" aria-label="Bộ lọc mã khuyến mãi">
+      <div class="filter-row">
+        <div class="filter-field grow">
+          <label for="coupon-search" class="field-label">Tìm kiếm</label>
+          <input
+            id="coupon-search"
+            type="text"
+            class="text-input"
+            [(ngModel)]="searchQuery"
+            (keyup.enter)="loadCoupons(1)"
+            placeholder="Nhập mã voucher hoặc tên chương trình..."
+          />
+        </div>
+        <div class="filter-field">
+          <label for="coupon-type" class="field-label">Loại ưu đãi</label>
+          <select id="coupon-type" class="select-input" [(ngModel)]="filterType" (change)="loadCoupons(1)">
+            <option value="">Tất cả loại</option>
+            <option value="PERCENT">Giảm %</option>
+            <option value="FIXED_AMOUNT">Giảm tiền cố định</option>
+            <option value="FREESHIP">Miễn phí ship</option>
+            <option value="COMBO">Combo sản phẩm</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="coupon-channel" class="field-label">Kênh áp dụng</label>
+          <select id="coupon-channel" class="select-input" [(ngModel)]="filterChannel" (change)="loadCoupons(1)">
+            <option value="">Mọi kênh</option>
+            <option value="ALL">ALL (POS + Online)</option>
+            <option value="ONLINE">ONLINE</option>
+            <option value="POS">POS</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="coupon-active" class="field-label">Trạng thái</label>
+          <select id="coupon-active" class="select-input" [(ngModel)]="filterActive" (change)="loadCoupons(1)">
+            <option value="">Tất cả</option>
+            <option value="true">Đang kích hoạt</option>
+            <option value="false">Tạm ngưng</option>
+          </select>
+        </div>
+        <div class="filter-actions">
+          <button type="button" class="primary-btn compact" (click)="loadCoupons(1)">Lọc</button>
+          <button type="button" class="secondary-btn compact" (click)="resetFilters()">Đặt lại</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- DANH SÁCH MÃ KHUYẾN MÃI (4 TRẠNG THÁI) -->
+    <section class="table-card">
+      @if (isLoading()) {
+        <app-skeleton-loader variant="table" [rows]="6" [columns]="7"></app-skeleton-loader>
+      } @else if (loadError()) {
+        <div class="state-box error" role="alert">
+          <p>{{ loadError() }}</p>
+          <button type="button" class="secondary-btn compact" (click)="loadCoupons(currentPage())">
+            Thử lại
+          </button>
+        </div>
+      } @else if (coupons().length === 0) {
+        <div class="state-box">
+          <p>Chưa có mã khuyến mãi nào phù hợp với bộ lọc hiện tại.</p>
+          @if (canManageCoupons()) {
+            <button type="button" class="primary-btn compact" (click)="openCreateModal()">
+              Tạo mã đầu tiên
+            </button>
+          }
+        </div>
+      } @else {
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã voucher</th>
+                <th>Chương trình</th>
+                <th>Ưu đãi</th>
+                <th>Điều kiện & Kênh</th>
+                <th>Lượt sử dụng</th>
+                <th>Hiệu lực</th>
+                <th>Trạng thái</th>
+                <th class="text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (c of coupons(); track c.id) {
+                <tr>
+                  <td>
+                    <div class="code-stack">
+                      <span class="coupon-code-pill">{{ c.code }}</span>
+                      @if (c.source_type === 'BIRTHDAY_AUTO') {
+                        <span class="source-tag birthday">Sinh nhật</span>
+                      } @else if (c.source_type === 'TIER_REWARD') {
+                        <span class="source-tag tier">Đặc quyền hạng</span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    <div class="name-main">{{ c.name }}</div>
+                    @if (c.description) {
+                      <div class="name-sub">{{ c.description }}</div>
+                    }
+                  </td>
+                  <td>
+                    <span class="type-pill">{{ formatDiscountType(c.discount_type) }}</span>
+                    <div class="discount-val">{{ formatDiscountSummary(c) }}</div>
+                  </td>
+                  <td>
+                    <div class="meta-line">Đơn tối thiểu: <strong>{{ formatVnd(c.min_order_amount) }}</strong></div>
+                    <div class="meta-line">
+                      Kênh: <strong>{{ c.channel }}</strong> · Mỗi khách: {{ c.per_user_limit }} lượt
+                    </div>
+                    @if (c.eligible_tiers?.length) {
+                      <div class="tier-list">
+                        @for (t of c.eligible_tiers; track t) {
+                          <span class="tier-mini">{{ t }}</span>
+                        }
+                      </div>
+                    }
+                  </td>
+                  <td>
+                    <div class="usage-text">
+                      <strong>{{ c.used_count }}</strong> / {{ c.usage_limit ?? '∞' }}
+                    </div>
+                    @if (c.usage_limit) {
+                      <div class="usage-bar" aria-hidden="true">
+                        <div class="usage-fill" [style.width.%]="usagePercent(c)"></div>
+                      </div>
+                    }
+                  </td>
+                  <td class="date-cell">
+                    <div>{{ c.valid_from | date: 'dd/MM/yyyy' }}</div>
+                    <div class="date-sub">đến {{ c.valid_to | date: 'dd/MM/yyyy' }}</div>
+                  </td>
+                  <td>
+                    <span class="status-badge" [class.ok]="c.is_active" [class.muted]="!c.is_active">
+                      <span class="dot" aria-hidden="true"></span>
+                      {{ c.is_active ? 'Đang hoạt động' : 'Tạm ngưng' }}
+                    </span>
+                  </td>
+                  <td class="text-right">
+                    <div class="row-actions">
+                      <button type="button" class="link-btn" (click)="openDetailDrawer(c)">Lượt dùng</button>
+                      @if (canManageCoupons()) {
+                        <button type="button" class="link-btn" (click)="openEditModal(c)">Sửa</button>
+                        <button type="button" class="link-btn" (click)="toggleActive(c)">
+                          {{ c.is_active ? 'Tắt' : 'Bật' }}
+                        </button>
+                        <button type="button" class="link-btn danger" (click)="deleteOrDeactivate(c)">
+                          Xóa
+                        </button>
+                      }
+                    </div>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <app-pagination
+          [currentPage]="currentPage()"
+          [totalPages]="totalPages()"
+          [totalItems]="totalCoupons()"
+          [pageSize]="pageSize()"
+          (pageChange)="loadCoupons($event)"
+        ></app-pagination>
+      }
+    </section>
+  </div>
+</app-admin-layout>
+
+<!-- MODAL TẠO / CẬP NHẬT MÃ KHUYẾN MÃI -->
+@if (showFormModal()) {
+  <div class="modal-backdrop" (click)="closeFormModal()">
+    <section
+      class="modal-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="coupon-modal-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="modal-header">
+        <div>
+          <h2 id="coupon-modal-title">
+            {{ editingCoupon() ? 'Cập nhật mã khuyến mãi ' + editingCoupon()?.code : 'Tạo mã khuyến mãi mới' }}
+          </h2>
+          <p class="modal-sub">
+            Chỉnh sửa mã không làm thay đổi số tiền giảm giá đã lưu snapshot trên hóa đơn cũ.
+          </p>
+        </div>
+        <button type="button" class="icon-close" aria-label="Đóng hộp thoại" (click)="closeFormModal()">×</button>
+      </header>
+
+      <form class="modal-body" (ngSubmit)="submitForm()">
+        @if (formError()) {
+          <div class="inline-alert" role="alert">{{ formError() }}</div>
+        }
+
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="f-code" class="field-label">Mã voucher <span class="req">*</span></label>
+            <input
+              id="f-code"
+              type="text"
+              class="text-input"
+              name="formCode"
+              [(ngModel)]="formCode"
+              [disabled]="!!editingCoupon()"
+              placeholder="VD: FRESH15, VIP50K"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="f-name" class="field-label">Tên chương trình <span class="req">*</span></label>
+            <input
+              id="f-name"
+              type="text"
+              class="text-input"
+              name="formName"
+              [(ngModel)]="formName"
+              placeholder="VD: Giảm 15% trái cây nhập khẩu"
+              required
+            />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="f-desc" class="field-label">Mô tả điều kiện hiển thị cho khách</label>
+          <input
+            id="f-desc"
+            type="text"
+            class="text-input"
+            name="formDescription"
+            [(ngModel)]="formDescription"
+            placeholder="Mô tả ngắn gọn..."
+          />
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-group">
+            <label for="f-type" class="field-label">Loại giảm giá <span class="req">*</span></label>
+            <select
+              id="f-type"
+              class="select-input"
+              name="formDiscountType"
+              [(ngModel)]="formDiscountType"
+              [disabled]="!!editingCoupon()"
+            >
+              <option value="PERCENT">Giảm theo % (có trần)</option>
+              <option value="FIXED_AMOUNT">Giảm tiền cố định (VNĐ)</option>
+              <option value="FREESHIP">Miễn phí giao hàng</option>
+              <option value="COMBO">Combo sản phẩm</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="f-val" class="field-label">
+              {{ formDiscountType === 'PERCENT' ? 'Phần trăm giảm (%)' : 'Giá trị giảm (VNĐ)' }}
+              <span class="req">*</span>
+            </label>
+            <input
+              id="f-val"
+              type="number"
+              min="0"
+              class="text-input"
+              name="formDiscountValue"
+              [(ngModel)]="formDiscountValue"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="f-cap" class="field-label">Trần giảm tối đa (VNĐ)</label>
+            <input
+              id="f-cap"
+              type="number"
+              min="0"
+              class="text-input"
+              name="formMaxDiscount"
+              [(ngModel)]="formMaxDiscount"
+              placeholder="Để trống nếu không trần"
+            />
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-group">
+            <label for="f-min" class="field-label">Đơn tối thiểu (VNĐ)</label>
+            <input
+              id="f-min"
+              type="number"
+              min="0"
+              class="text-input"
+              name="formMinOrder"
+              [(ngModel)]="formMinOrder"
+            />
+          </div>
+          <div class="form-group">
+            <label for="f-limit" class="field-label">Tổng lượt toàn hệ thống</label>
+            <input
+              id="f-limit"
+              type="number"
+              min="1"
+              class="text-input"
+              name="formUsageLimit"
+              [(ngModel)]="formUsageLimit"
+              placeholder="Trống = không giới hạn"
+            />
+          </div>
+          <div class="form-group">
+            <label for="f-user-limit" class="field-label">Giới hạn mỗi khách</label>
+            <input
+              id="f-user-limit"
+              type="number"
+              min="1"
+              class="text-input"
+              name="formPerUserLimit"
+              [(ngModel)]="formPerUserLimit"
+            />
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-group">
+            <label for="f-from" class="field-label">Hiệu lực từ <span class="req">*</span></label>
+            <input
+              id="f-from"
+              type="datetime-local"
+              class="text-input"
+              name="formValidFrom"
+              [(ngModel)]="formValidFrom"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="f-to" class="field-label">Hiệu lực đến <span class="req">*</span></label>
+            <input
+              id="f-to"
+              type="datetime-local"
+              class="text-input"
+              name="formValidTo"
+              [(ngModel)]="formValidTo"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="f-channel" class="field-label">Kênh áp dụng</label>
+            <select id="f-channel" class="select-input" name="formChannel" [(ngModel)]="formChannel">
+              <option value="ALL">Tất cả (POS & ONLINE)</option>
+              <option value="ONLINE">Chỉ ONLINE</option>
+              <option value="POS">Chỉ POS tại quầy</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <span class="field-label">Giới hạn hạng thành viên (bỏ trống = áp dụng mọi khách hàng)</span>
+          <div class="chip-selector">
+            @for (t of allTiers; track t.code) {
+              <button
+                type="button"
+                class="chip-toggle"
+                [class.active]="formSelectedTiers().has(t.code)"
+                (click)="toggleTier(t.code)"
+              >
+                {{ t.label }} ({{ t.code }})
+              </button>
+            }
+          </div>
+        </div>
+
+        @if (catalogProducts().length > 0) {
+          <div class="form-group">
+            <span class="field-label">
+              Sản phẩm áp dụng {{ formDiscountType === 'COMBO' ? '(Bắt buộc chọn cho Combo)' : '(Tùy chọn — trống = tất cả)' }}
+            </span>
+            <div class="product-picker">
+              @for (p of catalogProducts(); track p.id) {
+                <label class="product-check">
+                  <input
+                    type="checkbox"
+                    [checked]="formSelectedProductIds().has(p.id)"
+                    (change)="toggleProduct(p.id)"
+                  />
+                  <span>{{ p.name }} ({{ p.sku }})</span>
+                </label>
+              }
+            </div>
+          </div>
+        }
+
+        <label class="checkbox-inline">
+          <input type="checkbox" name="formIsActive" [(ngModel)]="formIsActive" />
+          <span>Kích hoạt mã khuyến mãi ngay</span>
+        </label>
+
+        <footer class="modal-footer">
+          <button type="button" class="secondary-btn" (click)="closeFormModal()">Hủy</button>
+          <button type="submit" class="primary-btn" [disabled]="isSubmitting()">
+            {{ isSubmitting() ? 'Đang lưu...' : (editingCoupon() ? 'Lưu thay đổi' : 'Tạo mã khuyến mãi') }}
+          </button>
+        </footer>
+      </form>
+    </section>
+  </div>
+}
+
+<!-- DRAWER CHI TIẾT & LỊCH SỬ LƯỢT DÙNG -->
+@if (showDetailDrawer()) {
+  <div class="drawer-backdrop" (click)="closeDetailDrawer()">
+    <aside
+      class="drawer-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="coupon-detail-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="drawer-header">
+        <div>
+          <h2 id="coupon-detail-title">
+            {{ selectedCouponDetail()?.code || 'Chi tiết mã khuyến mãi' }}
+          </h2>
+          <p class="modal-sub">{{ selectedCouponDetail()?.name }}</p>
+        </div>
+        <button type="button" class="icon-close" aria-label="Đóng chi tiết" (click)="closeDetailDrawer()">×</button>
+      </header>
+
+      <div class="drawer-body">
+        @if (isLoadingDetail()) {
+          <app-skeleton-loader variant="list" [rows]="4" [columns]="2"></app-skeleton-loader>
+        } @else if (selectedCouponDetail(); as detail) {
+          <div class="summary-stats">
+            <div class="stat-box">
+              <span class="stat-label">Đã giữ / dùng</span>
+              <strong>{{ detail.used_count }} / {{ detail.usage_limit ?? '∞' }}</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Giá trị ưu đãi</span>
+              <strong>{{ formatDiscountSummary(detail) }}</strong>
+            </div>
+          </div>
+
+          <h3 class="sub-heading">Lịch sử giữ & hoàn lượt ({{ detail.redemptions.length }})</h3>
+          @if (detail.redemptions.length === 0) {
+            <p class="empty-note">Chưa có đơn hàng nào sử dụng mã này.</p>
+          } @else {
+            <div class="redemption-list">
+              @for (r of detail.redemptions; track r.id) {
+                <article class="redemption-item">
+                  <div class="redemption-top">
+                    <span
+                      class="status-badge"
+                      [class.ok]="r.status === 'REDEEMED'"
+                      [class.warn]="r.status === 'RESERVED'"
+                      [class.muted]="r.status === 'RELEASED'"
+                    >
+                      <span class="dot" aria-hidden="true"></span>
+                      {{ formatRedemptionStatus(r.status) }}
+                    </span>
+                    <strong>-{{ formatVnd(r.discount_amount) }}</strong>
+                  </div>
+                  <div class="redemption-meta">
+                    Đơn: <code>{{ r.order_id.slice(0, 8) }}…</code> · Giữ lúc {{ r.reserved_at | date: 'dd/MM/yyyy HH:mm' }}
+                  </div>
+                  @if (r.release_reason) {
+                    <div class="redemption-reason">Lý do hoàn lượt: {{ r.release_reason }}</div>
+                  }
+                </article>
+              }
+            </div>
+          }
+        }
+      </div>
+    </aside>
+  </div>
+}

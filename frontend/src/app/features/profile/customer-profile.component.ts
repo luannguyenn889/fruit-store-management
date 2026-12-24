@@ -11,6 +11,12 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { AuthService, User } from '../../core/services/auth.service';
+import { Coupon, CouponService } from '../../core/services/coupon.service';
+import {
+  CustomerLoyaltySummary,
+  LoyaltyLedgerEntry,
+  LoyaltyService
+} from '../../core/services/loyalty.service';
 import { Order, OrderService } from '../../core/services/order.service';
 import { ToastService } from '../../core/services/toast.service';
 import { StorefrontLayoutComponent } from '../../core/layout/storefront-layout/storefront-layout.component';
@@ -60,10 +66,25 @@ export class CustomerProfileComponent implements OnInit {
   cancelReason = 'Khách hàng hủy đơn từ trang tài khoản.';
   isCancellingOrder = signal(false);
 
+  // Thành viên thân thiết, VIP, sổ cái điểm & voucher của tôi
+  loyaltySummary = signal<CustomerLoyaltySummary | null>(null);
+  isLoadingLoyalty = signal(false);
+  isEnrollingLoyalty = signal(false);
+  enrollDob = '';
+  ledgerEntries = signal<LoyaltyLedgerEntry[]>([]);
+  ledgerTotal = signal(0);
+  ledgerPage = signal(1);
+  ledgerPages = signal(1);
+  ledgerFilterType = '';
+  myVouchers = signal<Coupon[]>([]);
+  copiedVoucherCode = signal<string | null>(null);
+
   constructor(
     public authService: AuthService,
     private toastService: ToastService,
-    private orderService: OrderService
+    private orderService: OrderService,
+    private loyaltyService: LoyaltyService,
+    private couponService: CouponService
   ) {}
 
   ngOnInit(): void {
@@ -73,6 +94,7 @@ export class CustomerProfileComponent implements OnInit {
     }
     if (this.canViewMyOrders()) {
       this.loadMyOrders();
+      this.loadMyLoyaltyAndVouchers();
     }
 
     // Đồng bộ lại thông tin mới nhất từ backend sau khi tải trang / F5
@@ -326,5 +348,137 @@ export class CustomerProfileComponent implements OnInit {
           );
         }
       });
+  }
+
+  // ===========================================================================
+  // THÀNH VIÊN THÂN THIẾT, VIP, SỔ CÁI ĐIỂM & VOUCHER CỦA TÔI
+  // ===========================================================================
+  loadMyLoyaltyAndVouchers(): void {
+    if (!this.canViewMyOrders()) return;
+    this.isLoadingLoyalty.set(true);
+    this.loyaltyService.getMyLoyalty().subscribe({
+      next: summary => {
+        this.loyaltySummary.set(summary);
+        this.enrollDob = summary.date_of_birth || '';
+        this.isLoadingLoyalty.set(false);
+        this.loadMyLedger(summary.customer_id, 1);
+      },
+      error: () => {
+        this.isLoadingLoyalty.set(false);
+      }
+    });
+
+    this.couponService.getAvailableCoupons('ONLINE').subscribe({
+      next: coupons => this.myVouchers.set(coupons),
+      error: () => {}
+    });
+  }
+
+  enrollLoyaltyMembership(): void {
+    this.isEnrollingLoyalty.set(true);
+    this.loyaltyService.enrollMe(this.enrollDob || null).subscribe({
+      next: summary => {
+        this.loyaltySummary.set(summary);
+        this.enrollDob = summary.date_of_birth || '';
+        this.isEnrollingLoyalty.set(false);
+        this.toastService.success(
+          'Bạn đã đăng ký thành công chương trình thành viên thân thiết Fresh Orchard.'
+        );
+        this.loadMyLedger(summary.customer_id, 1);
+        this.couponService.getAvailableCoupons('ONLINE').subscribe({
+          next: coupons => this.myVouchers.set(coupons),
+          error: () => {}
+        });
+      },
+      error: err => {
+        this.isEnrollingLoyalty.set(false);
+        this.toastService.error(
+          err?.error?.message || 'Không thể đăng ký thành viên lúc này.'
+        );
+      }
+    });
+  }
+
+  saveMyDateOfBirth(): void {
+    const summary = this.loyaltySummary();
+    if (!summary) return;
+    this.isEnrollingLoyalty.set(true);
+    this.orderService
+      .updateCustomer(summary.customer_id, { date_of_birth: this.enrollDob || null })
+      .subscribe({
+        next: () => {
+          this.isEnrollingLoyalty.set(false);
+          this.toastService.success('Đã cập nhật ngày sinh để nhận voucher sinh nhật tự động.');
+          this.loadMyLoyaltyAndVouchers();
+        },
+        error: err => {
+          this.isEnrollingLoyalty.set(false);
+          this.toastService.error(err?.error?.message || 'Không thể lưu ngày sinh.');
+        }
+      });
+  }
+
+  loadMyLedger(customerId: string, page = 1): void {
+    this.ledgerPage.set(page);
+    this.loyaltyService
+      .getCustomerLedger(customerId, page, 10, this.ledgerFilterType || undefined)
+      .subscribe({
+        next: res => {
+          this.ledgerEntries.set(res.items);
+          this.ledgerTotal.set(res.total);
+          this.ledgerPages.set(Math.max(1, res.pages));
+        },
+        error: () => {}
+      });
+  }
+
+  copyVoucherCode(code: string): void {
+    if (!navigator.clipboard) {
+      this.toastService.info(`Mã voucher của bạn: ${code}`);
+      return;
+    }
+    navigator.clipboard
+      .writeText(code)
+      .then(() => {
+        this.copiedVoucherCode.set(code);
+        this.toastService.success(`Đã sao chép mã ${code}.`);
+        setTimeout(() => {
+          if (this.copiedVoucherCode() === code) {
+            this.copiedVoucherCode.set(null);
+          }
+        }, 2000);
+      })
+      .catch(() => this.toastService.info(`Mã voucher: ${code}`));
+  }
+
+  formatVoucherValue(c: Coupon): string {
+    if (c.discount_type === 'PERCENT') {
+      return `Giảm ${Number(c.discount_value)}%${
+        c.max_discount_amount ? ' (tối đa ' + this.formatVnd(c.max_discount_amount) + ')' : ''
+      }`;
+    }
+    if (c.discount_type === 'FREESHIP') {
+      return Number(c.discount_value) > 0
+        ? `Freeship tối đa ${this.formatVnd(c.discount_value)}`
+        : 'Miễn phí giao hàng';
+    }
+    return `Giảm ${this.formatVnd(c.discount_value)}`;
+  }
+
+  formatLedgerEntryType(type: string): string {
+    switch (type) {
+      case 'EARN':
+        return 'Tích điểm mua hàng';
+      case 'REDEEM':
+        return 'Quy đổi giảm giá';
+      case 'BONUS':
+        return 'Điểm thưởng / Hoàn điểm';
+      case 'REFUND_CLAWBACK':
+        return 'Thu hồi hoàn tiền';
+      case 'EXPIRE':
+        return 'Hết hạn điểm';
+      default:
+        return type;
+    }
   }
 }

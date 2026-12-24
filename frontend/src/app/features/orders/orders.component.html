@@ -281,9 +281,33 @@
               <span class="meta-value">{{ formatChannelLabel(ord.channel) }}</span>
             </div>
             <div class="meta-cell">
-              <span class="meta-label">Giảm giá</span>
+              <span class="meta-label">Tổng giảm giá</span>
               <span class="meta-value num-cell">{{ formatVnd(ord.discount_amount) }}</span>
             </div>
+            @if (ord.coupon_code_snapshot) {
+              <div class="meta-cell">
+                <span class="meta-label">Mã khuyến mãi</span>
+                <span class="meta-value">{{ ord.coupon_code_snapshot }} (-{{ formatVnd(ord.coupon_discount_amount || 0) }})</span>
+              </div>
+            }
+            @if (+(ord.tier_discount_amount || 0) > 0) {
+              <div class="meta-cell">
+                <span class="meta-label">Ưu đãi hạng thành viên</span>
+                <span class="meta-value num-cell">-{{ formatVnd(ord.tier_discount_amount || 0) }}</span>
+              </div>
+            }
+            @if ((ord.points_redeemed || 0) > 0) {
+              <div class="meta-cell">
+                <span class="meta-label">Đổi điểm tích lũy</span>
+                <span class="meta-value num-cell">{{ ord.points_redeemed }} điểm (-{{ formatVnd(ord.points_discount_amount || 0) }})</span>
+              </div>
+            }
+            @if ((ord.points_earned || 0) > 0) {
+              <div class="meta-cell">
+                <span class="meta-label">Điểm đã tích</span>
+                <span class="meta-value num-cell">+{{ ord.points_earned }} điểm</span>
+              </div>
+            }
             @if (ord.shipping_address_snapshot) {
               <div class="meta-cell full-span">
                 <span class="meta-label">Địa chỉ giao hàng</span>

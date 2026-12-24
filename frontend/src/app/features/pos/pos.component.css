@@ -252,6 +252,21 @@
   background-color: var(--color-brand-50);
 }
 
+.customer-empty-state {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
 /* CART */
 .cart-title {
   font-size: 17px;
@@ -831,6 +846,74 @@
   font-style: normal;
   color: #6b7280;
   margin-top: 2px;
+}
+
+.pos-tier-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--color-brand-100);
+  color: var(--color-brand-800);
+  white-space: nowrap;
+}
+
+.pos-enroll-optin,
+.pos-enroll-modal-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-brand-800);
+  cursor: pointer;
+}
+
+.pos-enroll-modal-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-brand-50);
+  border: 1px solid #c3e4ce;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pos-coupon-inline {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.pos-coupon-field {
+  width: 130px;
+  height: 34px;
+  text-transform: uppercase;
+}
+
+.pos-pts-field {
+  width: 96px;
+  height: 34px;
+  text-align: right;
+}
+
+.pos-pts-hint {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.pos-coupon-err {
+  font-size: 12px;
+  color: var(--color-danger);
+  margin-top: -4px;
+}
+
+.pos-disc-ok {
+  color: var(--color-success);
+  font-size: 13px;
 }
 
 @media (max-width: 1024px) {

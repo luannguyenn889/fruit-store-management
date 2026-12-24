@@ -35,6 +35,21 @@ class OrderSettings(BaseSettings):
     # Tham số nghiệp vụ mặc định theo SRS (BR-06, FR-D09)
     ORDER_PAYMENT_TTL_MINUTES: int = 15
 
+    # Tham số nghiệp vụ Khách hàng thân thiết, VIP & Tri ân
+    LOYALTY_VND_PER_POINT: int = 10000
+    LOYALTY_POINT_VALUE_VND: int = 1000
+    LOYALTY_MAX_REDEEM_PERCENT: int = 50
+    LOYALTY_POINT_TTL_DAYS: int = 365
+    LOYALTY_TIER_WINDOW_DAYS: int = 365
+    LOYALTY_TIER_RETENTION_DAYS: int = 180
+    LOYALTY_SILVER_THRESHOLD: int = 3_000_000
+    LOYALTY_GOLD_THRESHOLD: int = 10_000_000
+    LOYALTY_VIP_THRESHOLD: int = 25_000_000
+    BIRTHDAY_VOUCHER_MIN_DAYS_AHEAD: int = 3
+    BIRTHDAY_VOUCHER_MAX_DAYS_AHEAD: int = 7
+    BIRTHDAY_VOUCHER_VALID_AFTER_DAYS: int = 7
+    ENABLE_DAILY_LOYALTY_JOB: bool = True
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

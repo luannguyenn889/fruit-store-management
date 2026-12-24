@@ -21,8 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
 from app.db.session import AsyncSessionLocal, get_db
+from app.api.v1.coupons import router as coupons_router
 from app.api.v1.customers import router as customers_router
+from app.api.v1.loyalty import router as loyalty_router
 from app.api.v1.orders import router as orders_router
+from app.services.loyalty_service import LoyaltyService
 from app.services.order_service import OrderService
 
 logger = logging.getLogger("order-service")
@@ -47,23 +50,61 @@ async def _expire_overdue_orders_loop() -> None:
             logger.warning("Lỗi khi chạy tác vụ nền dọn đơn quá hạn TTL: %s", exc)
 
 
+async def _daily_loyalty_maintenance_loop() -> None:
+    """
+    Tác vụ nền định kỳ hằng ngày (kiểm tra mỗi 6 giờ, mọi thao tác đều idempotent):
+    1. Quét sinh nhật thành viên thân thiết trước 3–7 ngày và cấp voucher sinh nhật.
+    2. Đánh giá lại hạng thành viên hết bảo lưu theo tổng chi tiêu 12 tháng.
+    3. Hết hạn các lô điểm quá thời hạn lưu trữ theo FIFO.
+    """
+    while True:
+        try:
+            await asyncio.sleep(30)
+            if settings.ENABLE_DAILY_LOYALTY_JOB:
+                async with AsyncSessionLocal() as session:
+                    loyalty = LoyaltyService(session)
+                    bday_res = await loyalty.run_birthday_voucher_job()
+                    tier_res = await loyalty.run_tier_reevaluation_job()
+                    exp_res = await loyalty.run_point_expiry_job()
+                    if (
+                        bday_res.granted_count > 0
+                        or tier_res.upgraded_count > 0
+                        or tier_res.downgraded_count > 0
+                        or exp_res.expired_points_total > 0
+                    ):
+                        logger.info(
+                            "Loyalty daily job: birthday=%d, tier_up=%d, tier_down=%d, expired_pts=%d",
+                            bday_res.granted_count,
+                            tier_res.upgraded_count,
+                            tier_res.downgraded_count,
+                            exp_res.expired_points_total,
+                        )
+            await asyncio.sleep(6 * 3600)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi khi chạy tác vụ nền Loyalty định kỳ: %s", exc)
+            await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     """
     Vòng đời khởi động/tắt của Order Service.
-    Khởi chạy background task định kỳ 60 giây gọi `expire_overdue_orders`
-    và hủy task gọn gàng khi service dừng.
+    Khởi chạy background task định kỳ dọn đơn quá hạn TTL 15 phút và tác vụ tri ân/hạng hằng ngày.
     """
     logger.info("Order Service starting up on port %s", settings.PORT)
     expire_task = asyncio.create_task(_expire_overdue_orders_loop())
+    loyalty_task = asyncio.create_task(_daily_loyalty_maintenance_loop())
     try:
         yield
     finally:
-        expire_task.cancel()
-        try:
-            await expire_task
-        except asyncio.CancelledError:
-            pass
+        for task in (expire_task, loyalty_task):
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         logger.info("Order Service shutting down")
 
 
@@ -137,3 +178,5 @@ async def gateway_health_check(session: AsyncSession = Depends(get_db)) -> dict:
 
 app.include_router(customers_router, prefix=settings.API_V1_STR)
 app.include_router(orders_router, prefix=settings.API_V1_STR)
+app.include_router(coupons_router, prefix=settings.API_V1_STR)
+app.include_router(loyalty_router, prefix=settings.API_V1_STR)

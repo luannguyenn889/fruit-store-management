@@ -17,6 +17,7 @@ import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layou
 import { AuthService } from '../../core/services/auth.service';
 import { CatalogService, Category, Product } from '../../core/services/catalog.service';
 import { InventoryService } from '../../core/services/inventory.service';
+import { CouponService, CouponValidateResponse } from '../../core/services/coupon.service';
 import { Customer, Order, OrderService } from '../../core/services/order.service';
 import {
   Payment,
@@ -65,6 +66,12 @@ export class PosComponent implements OnInit, OnDestroy {
   // Giỏ hàng POS bằng Angular Signals
   cart = signal<PosCartItem[]>([]);
   discountAmount = signal(0);
+  couponCode = signal('');
+  pointsToRedeem = signal(0);
+  posCouponPreview = signal<CouponValidateResponse | null>(null);
+  posCouponError = signal('');
+  isCheckingPosCoupon = signal(false);
+  enrollSelectedCustomerLoyalty = signal(false);
   orderNote = signal('');
   paymentMethod = signal<PaymentMethod>('CASH');
   customerCashInput = signal<number>(0);
@@ -76,9 +83,26 @@ export class PosComponent implements OnInit, OnDestroy {
     )
   );
 
-  grandTotal = computed(() =>
-    Math.max(0, this.subtotal() - Math.max(0, this.discountAmount() || 0))
-  );
+  maxRedeemablePoints = computed(() => {
+    const cust = this.selectedCustomer();
+    if (!cust || !cust.is_loyalty_member || cust.loyalty_points <= 0) {
+      return 0;
+    }
+    const maxByOrder = Math.floor((this.subtotal() * 0.5) / 1000);
+    return Math.max(0, Math.min(cust.loyalty_points, maxByOrder));
+  });
+
+  grandTotal = computed(() => {
+    const pv = this.posCouponPreview();
+    const serverAutoDisc = pv
+      ? Math.round(
+          Number(pv.coupon_discount_amount) +
+            Number(pv.tier_discount_amount) +
+            Number(pv.points_discount_amount || 0)
+        )
+      : 0;
+    return Math.max(0, this.subtotal() - Math.max(0, this.discountAmount() || 0) - serverAutoDisc);
+  });
 
   changeDue = computed(() =>
     Math.max(0, (this.customerCashInput() || 0) - this.grandTotal())
@@ -93,6 +117,8 @@ export class PosComponent implements OnInit, OnDestroy {
   // Khách hàng (tra cứu / tạo mới / khách vãng lai)
   customerSearchQuery = '';
   customerResults = signal<Customer[]>([]);
+  hasSearchedCustomers = signal(false);
+  lastCustomerSearchQuery = signal('');
   selectedCustomer = signal<Customer | null>(null);
   isSearchingCustomers = signal(false);
 
@@ -100,6 +126,8 @@ export class PosComponent implements OnInit, OnDestroy {
   newCustomerName = '';
   newCustomerPhone = '';
   newCustomerEmail = '';
+  newCustomerDob = '';
+  newCustomerIsLoyaltyMember = false;
   isSavingCustomer = signal(false);
 
   // Trạng thái thanh toán & Idempotency
@@ -137,6 +165,7 @@ export class PosComponent implements OnInit, OnDestroy {
     private catalogService: CatalogService,
     private inventoryService: InventoryService,
     private orderService: OrderService,
+    private couponService: CouponService,
     private paymentService: PaymentService,
     private toastService: ToastService
   ) {}
@@ -275,6 +304,10 @@ export class PosComponent implements OnInit, OnDestroy {
   clearCart(): void {
     this.cart.set([]);
     this.discountAmount.set(0);
+    this.couponCode.set('');
+    this.pointsToRedeem.set(0);
+    this.posCouponPreview.set(null);
+    this.posCouponError.set('');
     this.orderNote.set('');
     this.customerCashInput.set(0);
     this.stockErrorMessage.set('');
@@ -300,36 +333,106 @@ export class PosComponent implements OnInit, OnDestroy {
     const q = this.customerSearchQuery.trim();
     if (!q) {
       this.customerResults.set([]);
+      this.hasSearchedCustomers.set(false);
+      this.lastCustomerSearchQuery.set('');
       return;
     }
 
     this.isSearchingCustomers.set(true);
+    this.hasSearchedCustomers.set(false);
+    this.lastCustomerSearchQuery.set(q);
     this.orderService.searchCustomers(q, 1, 10).subscribe({
       next: res => {
         this.customerResults.set(res.items);
+        this.hasSearchedCustomers.set(true);
         this.isSearchingCustomers.set(false);
       },
       error: err => {
         this.isSearchingCustomers.set(false);
+        this.hasSearchedCustomers.set(false);
         this.toastService.error(this.extractError(err, 'Không thể tìm kiếm khách hàng.'));
       }
     });
   }
 
+  onCustomerSearchQueryChange(): void {
+    if (!this.customerSearchQuery.trim()) {
+      this.customerResults.set([]);
+      this.hasSearchedCustomers.set(false);
+      this.lastCustomerSearchQuery.set('');
+    }
+  }
+
   selectCustomer(customer: Customer): void {
     this.selectedCustomer.set(customer);
+    this.enrollSelectedCustomerLoyalty.set(false);
     this.customerResults.set([]);
+    this.hasSearchedCustomers.set(false);
+    this.lastCustomerSearchQuery.set('');
     this.customerSearchQuery = '';
+    if (this.cart().length > 0 && (this.couponCode().trim() || customer.is_loyalty_member)) {
+      this.validatePosCoupon();
+    }
   }
 
   clearCustomer(): void {
     this.selectedCustomer.set(null);
+    this.enrollSelectedCustomerLoyalty.set(false);
+    this.pointsToRedeem.set(0);
+    this.posCouponPreview.set(null);
+    this.posCouponError.set('');
+  }
+
+  onPointsToRedeemChange(value: number | string): void {
+    const parsed = Math.max(0, Math.floor(Number(value) || 0));
+    this.pointsToRedeem.set(parsed);
+  }
+
+  validatePosCoupon(): void {
+    if (this.cart().length === 0) {
+      this.posCouponPreview.set(null);
+      return;
+    }
+    this.isCheckingPosCoupon.set(true);
+    this.posCouponError.set('');
+    const code = this.couponCode().trim().toUpperCase();
+    const cust = this.selectedCustomer();
+    const pts = cust?.is_loyalty_member
+      ? Math.max(0, Math.floor(Number(this.pointsToRedeem() || 0)))
+      : 0;
+    this.couponService
+      .validateCoupon({
+        code: code || null,
+        channel: 'POS',
+        customer_id: cust?.id ?? null,
+        shipping_fee: '0.00',
+        points_to_redeem: pts,
+        items: this.cart().map(item => ({
+          product_id: item.product.id,
+          quantity: item.quantity.toFixed(3)
+        }))
+      })
+      .subscribe({
+        next: res => {
+          this.posCouponPreview.set(res);
+          this.isCheckingPosCoupon.set(false);
+        },
+        error: err => {
+          this.isCheckingPosCoupon.set(false);
+          this.posCouponPreview.set(null);
+          this.posCouponError.set(
+            err?.error?.message || err?.error?.detail || 'Mã khuyến mãi không hợp lệ.'
+          );
+        }
+      });
   }
 
   openCreateCustomerModal(): void {
     this.newCustomerName = '';
     this.newCustomerPhone = this.customerSearchQuery.trim();
     this.newCustomerEmail = '';
+    this.newCustomerDob = '';
+    this.newCustomerIsLoyaltyMember = false;
     this.showCustomerModal.set(true);
   }
 
@@ -349,7 +452,9 @@ export class PosComponent implements OnInit, OnDestroy {
       .createCustomer({
         full_name: this.newCustomerName.trim(),
         phone: this.newCustomerPhone.trim() || undefined,
-        email: this.newCustomerEmail.trim() || undefined
+        email: this.newCustomerEmail.trim() || undefined,
+        date_of_birth: this.newCustomerDob || null,
+        is_loyalty_member: this.newCustomerIsLoyaltyMember
       })
       .subscribe({
         next: created => {
@@ -358,7 +463,11 @@ export class PosComponent implements OnInit, OnDestroy {
           this.selectedCustomer.set(created);
           this.customerResults.set([]);
           this.customerSearchQuery = '';
-          this.toastService.success(`Đã thêm khách hàng ${created.full_name}.`);
+          this.toastService.success(
+            created.is_loyalty_member
+              ? `Đã thêm thành viên ${created.full_name} (tích điểm đã bật).`
+              : `Đã thêm khách hàng ${created.full_name}.`
+          );
         },
         error: err => {
           this.isSavingCustomer.set(false);
@@ -397,6 +506,11 @@ export class PosComponent implements OnInit, OnDestroy {
           customer_id: this.selectedCustomer()?.id ?? null,
           channel: 'POS',
           discount_amount: String(this.discountAmount() || 0),
+          coupon_code: this.couponCode().trim().toUpperCase() || null,
+          points_to_redeem: this.selectedCustomer()?.is_loyalty_member
+            ? Math.max(0, Math.floor(Number(this.pointsToRedeem() || 0)))
+            : 0,
+          enroll_loyalty: this.enrollSelectedCustomerLoyalty(),
           note: this.orderNote().trim() || undefined,
           idempotency_key: orderKey,
           items: this.cart().map(item => ({
@@ -409,6 +523,11 @@ export class PosComponent implements OnInit, OnDestroy {
       .subscribe({
         next: order => {
           this.activeOrder.set(order);
+          this.couponCode.set('');
+          this.pointsToRedeem.set(0);
+          this.posCouponPreview.set(null);
+          this.posCouponError.set('');
+          this.enrollSelectedCustomerLoyalty.set(false);
           this.initiatePayment(order, orderKey);
         },
         error: err => {

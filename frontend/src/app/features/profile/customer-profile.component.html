@@ -127,6 +127,201 @@
     </section>
   </div>
 
+  <!-- THÀNH VIÊN THÂN THIẾT, VIP, SỔ ĐIỂM & VOUCHER -->
+  @if (canViewMyOrders()) {
+    <section class="card-panel loyalty-section" aria-label="Khách hàng thân thiết và ưu đãi">
+      <div class="loyalty-head">
+        <div>
+          <h2 class="section-title">Thành viên thân thiết & Đặc quyền VIP</h2>
+          <p class="section-sub">
+            Chỉ khách hàng đồng ý đăng ký thành viên mới được tích điểm (10.000₫ = 1 điểm), xét hạng Bạc/Vàng/VIP và nhận quà sinh nhật.
+          </p>
+        </div>
+        @if (loyaltySummary(); as summary) {
+          <span
+            class="tier-chip"
+            [class.tier-silver]="summary.tier === 'SILVER'"
+            [class.tier-gold]="summary.tier === 'GOLD'"
+            [class.tier-vip]="summary.tier === 'VIP'"
+          >
+            {{ summary.is_loyalty_member ? summary.tier_display_name : 'Chưa đăng ký thành viên' }}
+          </span>
+        }
+      </div>
+
+      @if (isLoadingLoyalty()) {
+        <p class="orders-state">Đang tải thông tin thành viên...</p>
+      } @else if (loyaltySummary(); as summary) {
+        @if (!summary.is_loyalty_member) {
+          <div class="enroll-banner">
+            <div class="enroll-copy">
+              <strong>Đăng ký tham gia thành viên Fresh Orchard miễn phí</strong>
+              <p>
+                Tích lũy điểm trên mọi đơn hàng đã thanh toán, giảm cố định đến 8% theo hạng (cộng dồn mã khuyến mãi),
+                freeship và nhận voucher sinh nhật tự động trước 3–7 ngày.
+              </p>
+            </div>
+            <div class="enroll-controls">
+              <div class="form-group">
+                <label for="enroll-dob" class="field-label">Ngày sinh (tùy chọn nhận quà sinh nhật)</label>
+                <input
+                  id="enroll-dob"
+                  type="date"
+                  class="text-input"
+                  [(ngModel)]="enrollDob"
+                />
+              </div>
+              <button
+                type="button"
+                class="btn-primary"
+                [disabled]="isEnrollingLoyalty()"
+                (click)="enrollLoyaltyMembership()"
+              >
+                {{ isEnrollingLoyalty() ? 'Đang đăng ký...' : 'Đồng ý tham gia thành viên' }}
+              </button>
+            </div>
+          </div>
+        } @else {
+          <div class="loyalty-dashboard">
+            <div class="loyalty-metric">
+              <span class="metric-label">Điểm khả dụng</span>
+              <strong class="metric-value">{{ summary.loyalty_points | number }} điểm</strong>
+              <span class="metric-sub">Quy đổi ≈ {{ formatVnd(summary.points_value_vnd) }}</span>
+            </div>
+            <div class="loyalty-metric">
+              <span class="metric-label">Chi tiêu 12 tháng gần nhất</span>
+              <strong class="metric-value">{{ formatVnd(summary.total_spent_12m) }}</strong>
+              @if (summary.tier_expires_at) {
+                <span class="metric-sub">Bảo lưu hạng đến {{ summary.tier_expires_at | date: 'dd/MM/yyyy' }}</span>
+              } @else {
+                <span class="metric-sub">Hệ số tích điểm x{{ summary.benefits.point_multiplier }}</span>
+              }
+            </div>
+            <div class="loyalty-metric">
+              <span class="metric-label">Ưu đãi hạng hiện tại</span>
+              <strong class="metric-value">
+                Giảm {{ summary.benefits.tier_discount_percent }}%
+                @if (summary.benefits.always_freeship) { · Freeship mọi đơn }
+              </strong>
+              <span class="metric-sub">
+                {{ summary.benefits.can_preorder_seasonal ? 'Có quyền đặt trước trái cây nhập khẩu theo mùa' : 'Cộng dồn với mã khuyến mãi' }}
+              </span>
+            </div>
+          </div>
+
+          @if (summary.next_tier_display_name) {
+            <div class="tier-progress-wrap">
+              <div class="tier-progress-head">
+                <span>Tiến độ lên <strong>{{ summary.next_tier_display_name }}</strong> ({{ summary.progress_percent }}%)</span>
+                <span>Cần thêm <strong>{{ formatVnd(summary.amount_to_next_tier) }}</strong></span>
+              </div>
+              <div class="tier-progress-bar">
+                <div class="tier-progress-fill" [style.width.%]="summary.progress_percent"></div>
+              </div>
+            </div>
+          }
+
+          <div class="dob-update-bar">
+            <div class="form-group">
+              <label for="member-dob" class="field-label">Ngày sinh (nhận voucher sinh nhật trước 3–7 ngày)</label>
+              <input id="member-dob" type="date" class="text-input" [(ngModel)]="enrollDob" />
+            </div>
+            <button
+              type="button"
+              class="refresh-orders-btn"
+              [disabled]="isEnrollingLoyalty()"
+              (click)="saveMyDateOfBirth()"
+            >
+              Lưu ngày sinh
+            </button>
+          </div>
+
+          <ul class="perks-list">
+            @for (perk of summary.benefits.perks_summary; track perk) {
+              <li>{{ perk }}</li>
+            }
+          </ul>
+
+          <!-- SỔ CÁI ĐIỂM -->
+          <div class="ledger-block">
+            <div class="orders-heading">
+              <h3 class="sub-section-title">Lịch sử điểm tích lũy ({{ ledgerTotal() }})</h3>
+              <select
+                class="text-input ledger-filter"
+                aria-label="Lọc lịch sử điểm"
+                [(ngModel)]="ledgerFilterType"
+                (change)="loadMyLedger(summary.customer_id, 1)"
+              >
+                <option value="">Tất cả biến động</option>
+                <option value="EARN">Tích điểm đơn</option>
+                <option value="REDEEM">Đổi điểm</option>
+                <option value="BONUS">Điểm thưởng / Hoàn điểm</option>
+                <option value="REFUND_CLAWBACK">Thu hồi hoàn tiền</option>
+                <option value="EXPIRE">Hết hạn</option>
+              </select>
+            </div>
+            @if (ledgerEntries().length === 0) {
+              <p class="orders-state">Chưa có giao dịch điểm nào. Điểm sẽ tự động cộng sau khi đơn hàng thanh toán thành công.</p>
+            } @else {
+              <div class="ledger-table">
+                @for (entry of ledgerEntries(); track entry.id) {
+                  <div class="ledger-item">
+                    <div>
+                      <strong>{{ formatLedgerEntryType(entry.entry_type) }}</strong>
+                      <span class="ledger-note-text">{{ entry.note || '—' }}</span>
+                    </div>
+                    <div class="ledger-right">
+                      <strong [class.pts-pos]="entry.points_delta > 0" [class.pts-neg]="entry.points_delta < 0">
+                        {{ entry.points_delta > 0 ? '+' : '' }}{{ entry.points_delta | number }} điểm
+                      </strong>
+                      <span>Số dư: {{ entry.balance_after | number }} · {{ entry.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                    </div>
+                  </div>
+                }
+              </div>
+              <app-pagination
+                [currentPage]="ledgerPage()"
+                [totalPages]="ledgerPages()"
+                [totalItems]="ledgerTotal()"
+                [pageSize]="10"
+                (pageChange)="loadMyLedger(summary.customer_id, $event)"
+              ></app-pagination>
+            }
+          </div>
+        }
+      }
+
+      <!-- VOUCHER KHẢ DỤNG CỦA TÔI -->
+      @if (myVouchers().length > 0) {
+        <div class="vouchers-block">
+          <h3 class="sub-section-title">Ưu đãi & Voucher khả dụng của bạn ({{ myVouchers().length }})</h3>
+          <div class="voucher-grid">
+            @for (v of myVouchers(); track v.id) {
+              <article class="voucher-card" [class.personal]="!!v.target_customer_id">
+                <div class="voucher-top">
+                  <span class="voucher-code">{{ v.code }}</span>
+                  @if (v.source_type === 'BIRTHDAY_AUTO') {
+                    <span class="voucher-tag bday">Quà sinh nhật</span>
+                  } @else if (v.eligible_tiers?.length) {
+                    <span class="voucher-tag vip">Đặc quyền {{ v.eligible_tiers?.join('/') }}</span>
+                  }
+                </div>
+                <strong class="voucher-title">{{ formatVoucherValue(v) }}</strong>
+                <p class="voucher-desc">{{ v.name }} · Đơn tối thiểu {{ formatVnd(v.min_order_amount) }}</p>
+                <div class="voucher-foot">
+                  <span>HSD: {{ v.valid_to | date: 'dd/MM/yyyy' }}</span>
+                  <button type="button" class="refresh-orders-btn" (click)="copyVoucherCode(v.code)">
+                    {{ copiedVoucherCode() === v.code ? 'Đã sao chép' : 'Sao chép mã' }}
+                  </button>
+                </div>
+              </article>
+            }
+          </div>
+        </div>
+      }
+    </section>
+  }
+
   <!-- Đơn hàng trực tuyến của khách hàng đang đăng nhập -->
   <section class="card-panel orders-card">
     <div class="orders-heading">

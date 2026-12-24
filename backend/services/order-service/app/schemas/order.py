@@ -8,7 +8,7 @@ Nhiệm vụ: Định nghĩa các Pydantic v2 DTO (Request / Response) cho phân
           và khối lượng/số lượng (`NUMERIC(10,3)`), tuyệt đối không dùng `float`.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Literal, Optional
 from uuid import UUID
@@ -16,6 +16,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 OrderChannelLiteral = Literal["POS", "ONLINE"]
+CustomerTierLiteral = Literal["STANDARD", "SILVER", "GOLD", "VIP"]
 OrderStatusLiteral = Literal[
     "PENDING_PAYMENT",
     "PAID",
@@ -122,6 +123,14 @@ class CustomerCreate(BaseModel):
         default=None,
         description="UUID tài khoản Auth Service nếu khách có tài khoản online.",
     )
+    date_of_birth: Optional[date] = Field(
+        default=None,
+        description="Ngày sinh khách hàng (dùng tặng voucher tri ân sinh nhật).",
+    )
+    is_loyalty_member: bool = Field(
+        default=False,
+        description="Khách hàng đồng ý đăng ký thành viên thân thiết để tích điểm & xét hạng VIP.",
+    )
 
     @field_validator("full_name")
     @classmethod
@@ -161,6 +170,14 @@ class CustomerUpdate(BaseModel):
         max_length=255,
         description="Email mới.",
     )
+    date_of_birth: Optional[date] = Field(
+        default=None,
+        description="Ngày sinh khách hàng (YYYY-MM-DD).",
+    )
+    is_loyalty_member: Optional[bool] = Field(
+        default=None,
+        description="Bật/tắt trạng thái đồng ý tham gia chương trình thành viên tích điểm.",
+    )
 
     @field_validator("full_name")
     @classmethod
@@ -191,6 +208,15 @@ class CustomerResponse(BaseModel):
     full_name: str
     phone: Optional[str] = None
     email: Optional[str] = None
+    is_loyalty_member: bool = False
+    loyalty_enrolled_at: Optional[datetime] = None
+    tier: str = "STANDARD"
+    total_spent_12m: Decimal = Field(
+        default=Decimal("0.00"), max_digits=14, decimal_places=2
+    )
+    date_of_birth: Optional[date] = None
+    tier_updated_at: Optional[datetime] = None
+    tier_expires_at: Optional[datetime] = None
     loyalty_points: int
     addresses: List[CustomerAddressResponse] = Field(default_factory=list)
     created_at: datetime
@@ -244,7 +270,21 @@ class OrderCreateRequest(BaseModel):
         ge=Decimal("0"),
         max_digits=14,
         decimal_places=2,
-        description="Số tiền giảm giá VNĐ (NUMERIC(14,2)).",
+        description="Số tiền giảm giá thủ công VNĐ (chỉ cho phép tại kênh POS; kênh ONLINE phải dùng coupon_code).",
+    )
+    coupon_code: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        description="Mã khuyến mãi / voucher áp dụng cho đơn hàng (backend tự xác thực & tính giảm giá).",
+    )
+    points_to_redeem: int = Field(
+        default=0,
+        ge=0,
+        description="Số điểm tích lũy khách hàng muốn quy đổi giảm giá trên đơn hàng.",
+    )
+    enroll_loyalty: bool = Field(
+        default=False,
+        description="Nếu true, đăng ký khách hàng tham gia thành viên tích điểm ngay khi đặt đơn.",
     )
     shipping_fee: Decimal = Field(
         default=Decimal("0.00"),
@@ -279,6 +319,15 @@ class OrderCreateRequest(BaseModel):
         if value is None:
             return None
         cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("coupon_code")
+    @classmethod
+    def normalize_coupon_code(cls, value: Optional[str]) -> Optional[str]:
+        """Chuẩn hóa mã khuyến mãi về chữ in hoa và bỏ khoảng trắng thừa."""
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
         return cleaned or None
 
 
@@ -326,6 +375,19 @@ class OrderSummaryResponse(BaseModel):
     payment_status: str
     subtotal: Decimal = Field(..., max_digits=14, decimal_places=2)
     discount_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    coupon_id: Optional[UUID] = None
+    coupon_code_snapshot: Optional[str] = None
+    coupon_discount_amount: Decimal = Field(
+        default=Decimal("0.00"), max_digits=14, decimal_places=2
+    )
+    tier_discount_amount: Decimal = Field(
+        default=Decimal("0.00"), max_digits=14, decimal_places=2
+    )
+    points_redeemed: int = 0
+    points_discount_amount: Decimal = Field(
+        default=Decimal("0.00"), max_digits=14, decimal_places=2
+    )
+    points_earned: int = 0
     shipping_fee: Decimal = Field(..., max_digits=14, decimal_places=2)
     total_amount: Decimal = Field(..., max_digits=14, decimal_places=2)
     shipping_address_snapshot: Optional[str] = None

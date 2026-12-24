@@ -72,16 +72,22 @@ class OrderRepository:
         self,
         search: Optional[str] = None,
         user_id: Optional[UUID] = None,
+        tier: Optional[str] = None,
+        is_loyalty_member: Optional[bool] = None,
         page: int = 1,
         limit: int = 20,
     ) -> Tuple[List[Customer], int]:
         """
         Truy vấn danh sách khách hàng có tìm kiếm theo tên/SĐT/email,
-        lọc theo `user_id` (khi CUSTOMER tự xem) và phân trang.
+        lọc theo `user_id` (khi CUSTOMER tự xem), `tier`, `is_loyalty_member` và phân trang.
         """
         filters = []
         if user_id is not None:
             filters.append(Customer.user_id == user_id)
+        if tier:
+            filters.append(Customer.tier == tier.upper())
+        if is_loyalty_member is not None:
+            filters.append(Customer.is_loyalty_member.is_(is_loyalty_member))
         if search and search.strip():
             pattern = f"%{search.strip()}%"
             filters.append(

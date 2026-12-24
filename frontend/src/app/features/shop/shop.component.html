@@ -652,11 +652,122 @@
             </select>
           </label>
 
+          <!-- MÃ KHUYẾN MÃI & ĐỔI ĐIỂM (BACKEND TÍNH TOÁN AN TOÀN) -->
+          @if (isCustomer()) {
+            <div class="coupon-checkout-box">
+              <label for="shop-coupon-input" class="option-label">Mã khuyến mãi / Voucher</label>
+              <div class="coupon-input-row">
+                <input
+                  id="shop-coupon-input"
+                  type="text"
+                  name="couponCodeInput"
+                  [ngModel]="couponCodeInput()"
+                  (ngModelChange)="couponCodeInput.set($event)"
+                  placeholder="Nhập mã (VD: FRESH10)"
+                  class="coupon-text-input"
+                />
+                @if (appliedCouponCode()) {
+                  <button type="button" class="coupon-clear-btn" (click)="clearAppliedCoupon()">Gỡ</button>
+                } @else {
+                  <button
+                    type="button"
+                    class="coupon-apply-btn"
+                    [disabled]="isValidatingCoupon()"
+                    (click)="applyCouponCode()"
+                  >
+                    {{ isValidatingCoupon() ? 'Kiểm tra...' : 'Áp dụng' }}
+                  </button>
+                }
+              </div>
+
+              @if (availableCoupons().length > 0) {
+                <div class="voucher-quick-list" aria-label="Voucher khả dụng">
+                  @for (v of availableCoupons(); track v.id) {
+                    <button
+                      type="button"
+                      class="voucher-quick-chip"
+                      [class.active]="appliedCouponCode() === v.code"
+                      [class.personal]="!!v.target_customer_id"
+                      (click)="selectVoucherCode(v.code)"
+                    >
+                      {{ v.code }}
+                      @if (v.source_type === 'BIRTHDAY_AUTO') { · Sinh nhật }
+                    </button>
+                  }
+                </div>
+              }
+
+              @if (couponValidationError()) {
+                <p class="coupon-err-msg" role="alert">{{ couponValidationError() }}</p>
+              } @else if (pricingPreview()?.coupon_code) {
+                <p class="coupon-ok-msg">{{ pricingPreview()?.message }}</p>
+              }
+
+              @if (myLoyalty(); as loyalty) {
+                @if (loyalty.is_loyalty_member) {
+                  <div class="loyalty-checkout-info">
+                    <span>Hạng <strong>{{ loyalty.tier_display_name }}</strong> · Đang có <strong>{{ loyalty.loyalty_points | number }} điểm</strong></span>
+                    @if (loyalty.loyalty_points > 0) {
+                      <div class="redeem-pts-row">
+                        <label for="shop-redeem-pts">Đổi điểm (1đ = 1.000₫)</label>
+                        <input
+                          id="shop-redeem-pts"
+                          type="number"
+                          min="0"
+                          [max]="loyalty.loyalty_points"
+                          name="pointsToRedeem"
+                          [ngModel]="pointsToRedeem()"
+                          (ngModelChange)="pointsToRedeem.set(+$event || 0)"
+                          (blur)="validateCheckoutPricing()"
+                          class="redeem-pts-input"
+                        />
+                      </div>
+                    }
+                  </div>
+                } @else {
+                  <label class="enroll-checkout-optin">
+                    <input
+                      type="checkbox"
+                      name="enrollLoyaltyOnCheckout"
+                      [ngModel]="enrollLoyaltyOnCheckout()"
+                      (ngModelChange)="enrollLoyaltyOnCheckout.set($event)"
+                    />
+                    <span>Đồng ý đăng ký thành viên thân thiết để tích điểm từ đơn hàng này</span>
+                  </label>
+                }
+              }
+            </div>
+          }
+
           <div class="summary-rows">
             <div>
               <span>Số mặt hàng</span>
               <strong>{{ cartItemCount() }} món</strong>
             </div>
+            <div>
+              <span>Tạm tính</span>
+              <strong>{{ formatVnd(cartSubtotal()) }}</strong>
+            </div>
+            @if (pricingPreview(); as pv) {
+              @if (+pv.tier_discount_amount > 0) {
+                <div class="discount-line">
+                  <span>Ưu đãi hạng thành viên</span>
+                  <strong>-{{ formatVnd(pv.tier_discount_amount) }}</strong>
+                </div>
+              }
+              @if (+pv.coupon_discount_amount > 0) {
+                <div class="discount-line">
+                  <span>Mã {{ pv.coupon_code }}</span>
+                  <strong>-{{ formatVnd(pv.coupon_discount_amount) }}</strong>
+                </div>
+              }
+              @if (+pv.points_discount_amount > 0) {
+                <div class="discount-line">
+                  <span>Quy đổi {{ pv.points_redeemed }} điểm</span>
+                  <strong>-{{ formatVnd(pv.points_discount_amount) }}</strong>
+                </div>
+              }
+            }
             <div>
               <span>Nhận tại cửa hàng</span>
               <strong>Miễn phí</strong>
@@ -664,9 +775,14 @@
           </div>
 
           <div class="checkout-total">
-            <span>Tạm tính (giá backend xác nhận)</span>
-            <strong>{{ formatVnd(cartSubtotal()) }}</strong>
+            <span>Tổng thanh toán (backend xác nhận)</span>
+            <strong>{{ formatVnd(estimatedPayableTotal()) }}</strong>
           </div>
+          @if (pricingPreview() && (pricingPreview()?.estimated_points_earned || 0) > 0) {
+            <p class="earn-preview-note">
+              Bạn sẽ tích lũy khoảng <strong>+{{ pricingPreview()?.estimated_points_earned }} điểm</strong> sau khi thanh toán thành công.
+            </p>
+          }
 
           @if (checkoutError()) {
             <p class="checkout-error" role="alert">{{ checkoutError() }}</p>

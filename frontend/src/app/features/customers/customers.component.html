@@ -1,0 +1,430 @@
+<!-- ==========================================================================
+     MODULE: features/customers/customers.component.html
+     NHIỆM VỤ: Giao diện Quản lý Khách hàng & Hạng thành viên VIP (/customers).
+     ========================================================================== -->
+
+<app-admin-layout sectionTitle="Bán hàng & Thu ngân" pageTitle="Khách hàng & Thành viên VIP">
+  <div class="customers-page">
+    <header class="page-head">
+      <div>
+        <h1 class="page-heading">Khách hàng & Hạng thành viên VIP</h1>
+        <p class="page-desc">
+          Quản lý hồ sơ khách hàng, trạng thái đồng ý tham gia tích điểm, phân hạng theo chi tiêu 12 tháng, bảo lưu hạng và sổ cái điểm.
+        </p>
+      </div>
+      <div class="head-actions">
+        @if (canRunAdminOps()) {
+          <button
+            type="button"
+            class="secondary-btn"
+            [disabled]="isRunningJobs()"
+            (click)="runEvaluateTiers()"
+          >
+            Chạy xét hạng 12 tháng
+          </button>
+          <button
+            type="button"
+            class="secondary-btn"
+            [disabled]="isRunningJobs()"
+            (click)="runBirthdayVouchers()"
+          >
+            Quét voucher sinh nhật
+          </button>
+        }
+        <button type="button" class="primary-btn" (click)="openCreateModal()">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"/>
+            <line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          Thêm khách hàng
+        </button>
+      </div>
+    </header>
+
+    <!-- BỘ LỌC -->
+    <section class="filter-card" aria-label="Bộ lọc khách hàng">
+      <div class="filter-row">
+        <div class="filter-field grow">
+          <label for="cust-search" class="field-label">Tìm kiếm</label>
+          <input
+            id="cust-search"
+            type="text"
+            class="text-input"
+            [(ngModel)]="searchQuery"
+            (keyup.enter)="loadCustomers(1)"
+            placeholder="Tìm theo họ tên, số điện thoại hoặc email..."
+          />
+        </div>
+        <div class="filter-field">
+          <label for="cust-member" class="field-label">Thành viên tích điểm</label>
+          <select id="cust-member" class="select-input" [(ngModel)]="filterMember" (change)="loadCustomers(1)">
+            <option value="">Tất cả khách hàng</option>
+            <option value="true">Đã đăng ký thành viên</option>
+            <option value="false">Chưa đăng ký thành viên</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="cust-tier" class="field-label">Hạng thành viên</label>
+          <select id="cust-tier" class="select-input" [(ngModel)]="filterTier" (change)="loadCustomers(1)">
+            <option value="">Tất cả hạng</option>
+            <option value="STANDARD">Tiêu chuẩn (STANDARD)</option>
+            <option value="SILVER">Bạc (SILVER)</option>
+            <option value="GOLD">Vàng (GOLD)</option>
+            <option value="VIP">VIP</option>
+          </select>
+        </div>
+        <div class="filter-actions">
+          <button type="button" class="primary-btn compact" (click)="loadCustomers(1)">Lọc</button>
+          <button type="button" class="secondary-btn compact" (click)="resetFilters()">Đặt lại</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- DANH SÁCH KHÁCH HÀNG -->
+    <section class="table-card">
+      @if (isLoading()) {
+        <app-skeleton-loader variant="table" [rows]="6" [columns]="7"></app-skeleton-loader>
+      } @else if (loadError()) {
+        <div class="state-box error" role="alert">
+          <p>{{ loadError() }}</p>
+          <button type="button" class="secondary-btn compact" (click)="loadCustomers(currentPage())">
+            Thử lại
+          </button>
+        </div>
+      } @else if (customers().length === 0) {
+        <div class="state-box">
+          <p>Không tìm thấy khách hàng nào phù hợp.</p>
+          <button type="button" class="primary-btn compact" (click)="openCreateModal()">
+            Thêm khách hàng mới
+          </button>
+        </div>
+      } @else {
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Khách hàng</th>
+                <th>Thành viên</th>
+                <th>Hạng</th>
+                <th class="text-right">Điểm hiện có</th>
+                <th class="text-right">Chi tiêu 12 tháng</th>
+                <th>Ngày sinh</th>
+                <th class="text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (c of customers(); track c.id) {
+                <tr>
+                  <td>
+                    <div class="name-main">{{ c.full_name }}</div>
+                    <div class="name-sub">
+                      {{ c.phone || 'Chưa có SĐT' }}
+                      @if (c.email) { · {{ c.email }} }
+                    </div>
+                  </td>
+                  <td>
+                    @if (c.is_loyalty_member) {
+                      <span class="member-badge active">Đã tham gia</span>
+                    } @else {
+                      <span class="member-badge off">Chưa đăng ký</span>
+                    }
+                  </td>
+                  <td>
+                    <span
+                      class="tier-pill"
+                      [class.tier-silver]="c.tier === 'SILVER'"
+                      [class.tier-gold]="c.tier === 'GOLD'"
+                      [class.tier-vip]="c.tier === 'VIP'"
+                    >
+                      {{ formatTierLabel(c.tier) }}
+                    </span>
+                  </td>
+                  <td class="text-right num-cell">
+                    <strong>{{ c.loyalty_points | number }}</strong> điểm
+                  </td>
+                  <td class="text-right num-cell">
+                    {{ formatVnd(c.total_spent_12m) }}
+                  </td>
+                  <td class="date-cell">
+                    {{ c.date_of_birth ? (c.date_of_birth | date: 'dd/MM/yyyy') : '—' }}
+                  </td>
+                  <td class="text-right">
+                    <div class="row-actions">
+                      <button type="button" class="link-btn" (click)="openDrawer(c)">
+                        Hồ sơ & Sổ điểm
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <app-pagination
+          [currentPage]="currentPage()"
+          [totalPages]="totalPages()"
+          [totalItems]="totalCustomers()"
+          [pageSize]="pageSize()"
+          (pageChange)="loadCustomers($event)"
+        ></app-pagination>
+      }
+    </section>
+  </div>
+</app-admin-layout>
+
+<!-- MODAL THÊM MỚI KHÁCH HÀNG -->
+@if (showCreateModal()) {
+  <div class="modal-backdrop" (click)="closeCreateModal()">
+    <section
+      class="modal-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-cust-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="modal-header">
+        <div>
+          <h2 id="create-cust-title">Thêm hồ sơ khách hàng</h2>
+          <p class="modal-sub">Chỉ khách hàng đồng ý đăng ký thành viên mới được tích điểm và xét hạng VIP.</p>
+        </div>
+        <button type="button" class="icon-close" aria-label="Đóng" (click)="closeCreateModal()">×</button>
+      </header>
+
+      <form class="modal-body" (ngSubmit)="submitCreateCustomer()">
+        @if (createError()) {
+          <div class="inline-alert" role="alert">{{ createError() }}</div>
+        }
+
+        <div class="form-group">
+          <label for="c-name" class="field-label">Họ và tên <span class="req">*</span></label>
+          <input id="c-name" type="text" class="text-input" name="newFullName" [(ngModel)]="newFullName" required />
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="c-phone" class="field-label">Số điện thoại</label>
+            <input id="c-phone" type="text" class="text-input" name="newPhone" [(ngModel)]="newPhone" placeholder="0909..." />
+          </div>
+          <div class="form-group">
+            <label for="c-dob" class="field-label">Ngày sinh (nhận quà sinh nhật)</label>
+            <input id="c-dob" type="date" class="text-input" name="newDob" [(ngModel)]="newDob" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="c-email" class="field-label">Email</label>
+          <input id="c-email" type="email" class="text-input" name="newEmail" [(ngModel)]="newEmail" placeholder="khachhang@example.com" />
+        </div>
+
+        <label class="enroll-box">
+          <input type="checkbox" name="newIsMember" [(ngModel)]="newIsMember" />
+          <div>
+            <strong>Khách hàng đồng ý đăng ký thành viên thân thiết</strong>
+            <span>Kích hoạt tích điểm (10.000₫ = 1 điểm), xét hạng Bạc/Vàng/VIP và voucher sinh nhật.</span>
+          </div>
+        </label>
+
+        <footer class="modal-footer">
+          <button type="button" class="secondary-btn" (click)="closeCreateModal()">Hủy</button>
+          <button type="submit" class="primary-btn" [disabled]="isSavingCreate()">
+            {{ isSavingCreate() ? 'Đang tạo...' : 'Lưu khách hàng' }}
+          </button>
+        </footer>
+      </form>
+    </section>
+  </div>
+}
+
+<!-- DRAWER CHI TIẾT HẠNG & SỔ CÁI ĐIỂM -->
+@if (showDrawer() && selectedCustomer(); as cust) {
+  <div class="drawer-backdrop" (click)="closeDrawer()">
+    <aside
+      class="drawer-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cust-drawer-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="drawer-header">
+        <div>
+          <h2 id="cust-drawer-title">{{ cust.full_name }}</h2>
+          <p class="modal-sub">{{ cust.phone || 'Chưa có SĐT' }}</p>
+        </div>
+        <button type="button" class="icon-close" aria-label="Đóng" (click)="closeDrawer()">×</button>
+      </header>
+
+      <div class="drawer-body">
+        @if (isLoadingDrawer()) {
+          <app-skeleton-loader variant="list" [rows]="4" [columns]="2"></app-skeleton-loader>
+        } @else if (loyaltySummary(); as summary) {
+          <!-- THẺ THÀNH VIÊN -->
+          <div class="loyalty-card" [class.vip]="summary.tier === 'VIP'" [class.gold]="summary.tier === 'GOLD'">
+            <div class="loyalty-card-top">
+              <span class="tier-pill large" [class.tier-silver]="summary.tier === 'SILVER'" [class.tier-gold]="summary.tier === 'GOLD'" [class.tier-vip]="summary.tier === 'VIP'">
+                {{ summary.tier_display_name }}
+              </span>
+              @if (summary.is_loyalty_member) {
+                <span class="member-badge active">Đang tích điểm</span>
+              } @else {
+                <span class="member-badge off">Chưa đăng ký thành viên</span>
+              }
+            </div>
+
+            <div class="loyalty-kpis">
+              <div>
+                <span class="kpi-label">Điểm hiện có</span>
+                <strong class="kpi-val">{{ summary.loyalty_points | number }} điểm</strong>
+                <span class="kpi-sub">≈ {{ formatVnd(summary.points_value_vnd) }}</span>
+              </div>
+              <div>
+                <span class="kpi-label">Chi tiêu 12 tháng</span>
+                <strong class="kpi-val">{{ formatVnd(summary.total_spent_12m) }}</strong>
+                @if (summary.tier_expires_at) {
+                  <span class="kpi-sub">Bảo lưu đến {{ summary.tier_expires_at | date: 'dd/MM/yyyy' }}</span>
+                }
+              </div>
+            </div>
+
+            @if (summary.is_loyalty_member && summary.next_tier_display_name) {
+              <div class="progress-block">
+                <div class="progress-text">
+                  <span>Tiến độ lên <strong>{{ summary.next_tier_display_name }}</strong></span>
+                  <span>Còn {{ formatVnd(summary.amount_to_next_tier) }}</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" [style.width.%]="summary.progress_percent"></div>
+                </div>
+              </div>
+            }
+
+            @if (!summary.is_loyalty_member) {
+              <button
+                type="button"
+                class="primary-btn compact"
+                [disabled]="isEnrolling()"
+                (click)="enrollCustomerNow(cust)"
+              >
+                {{ isEnrolling() ? 'Đang kích hoạt...' : 'Kích hoạt thành viên tích điểm' }}
+              </button>
+            }
+          </div>
+
+          <!-- CẬP NHẬT NGÀY SINH & THƯỞNG ĐIỂM -->
+          <div class="dob-row">
+            <div class="form-group grow">
+              <label for="drawer-dob" class="field-label">Ngày sinh (voucher sinh nhật)</label>
+              <input id="drawer-dob" type="date" class="text-input" [(ngModel)]="editDob" />
+            </div>
+            <button type="button" class="secondary-btn compact" [disabled]="isSavingDob()" (click)="saveCustomerDob()">
+              {{ isSavingDob() ? 'Đang lưu...' : 'Lưu ngày sinh' }}
+            </button>
+          </div>
+
+          <div class="ledger-head">
+            <h3 class="sub-heading">Sổ cái điểm ({{ ledgerTotal() }})</h3>
+            <div class="ledger-controls">
+              <select
+                class="select-input compact-sel"
+                aria-label="Lọc loại giao dịch điểm"
+                [(ngModel)]="ledgerFilterType"
+                (change)="loadLedger(cust.id, 1)"
+              >
+                <option value="">Tất cả</option>
+                <option value="EARN">Tích điểm (EARN)</option>
+                <option value="REDEEM">Đổi điểm (REDEEM)</option>
+                <option value="BONUS">Thưởng (BONUS)</option>
+                <option value="REFUND_CLAWBACK">Thu hồi hoàn tiền</option>
+                <option value="EXPIRE">Hết hạn (EXPIRE)</option>
+              </select>
+              @if (canRunAdminOps() && summary.is_loyalty_member) {
+                <button type="button" class="primary-btn compact" (click)="openAdjustModal()">
+                  Thưởng / Điều chỉnh
+                </button>
+              }
+            </div>
+          </div>
+
+          @if (ledgerEntries().length === 0) {
+            <p class="empty-note">Chưa có bút toán điểm nào trong sổ cái.</p>
+          } @else {
+            <div class="ledger-list">
+              @for (item of ledgerEntries(); track item.id) {
+                <article class="ledger-row">
+                  <div class="ledger-top">
+                    <span class="entry-tag">{{ formatEntryType(item.entry_type) }}</span>
+                    <strong class="delta" [class.pos]="item.points_delta > 0" [class.neg]="item.points_delta < 0">
+                      {{ item.points_delta > 0 ? '+' : '' }}{{ item.points_delta | number }} điểm
+                    </strong>
+                  </div>
+                  @if (item.note) {
+                    <p class="ledger-note">{{ item.note }}</p>
+                  }
+                  <div class="ledger-meta">
+                    <span>Số dư sau GD: <strong>{{ item.balance_after | number }}</strong></span>
+                    <span>{{ item.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
+                  </div>
+                </article>
+              }
+            </div>
+
+            <app-pagination
+              [currentPage]="ledgerPage()"
+              [totalPages]="ledgerPages()"
+              [totalItems]="ledgerTotal()"
+              [pageSize]="10"
+              (pageChange)="loadLedger(cust.id, $event)"
+            ></app-pagination>
+          }
+        }
+      </div>
+    </aside>
+  </div>
+}
+
+<!-- MODAL THƯỞNG / ĐIỀU CHỈNH ĐIỂM -->
+@if (showAdjustModal()) {
+  <div class="modal-backdrop high" (click)="closeAdjustModal()">
+    <section
+      class="modal-panel small"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="adjust-pts-title"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="modal-header">
+        <h2 id="adjust-pts-title">Thưởng / Điều chỉnh điểm</h2>
+        <button type="button" class="icon-close" aria-label="Đóng" (click)="closeAdjustModal()">×</button>
+      </header>
+      <form class="modal-body" (ngSubmit)="submitAdjustPoints()">
+        @if (adjustError()) {
+          <div class="inline-alert" role="alert">{{ adjustError() }}</div>
+        }
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="adj-type" class="field-label">Loại bút toán</label>
+            <select id="adj-type" class="select-input" name="adjustType" [(ngModel)]="adjustType">
+              <option value="BONUS">Cộng điểm thưởng (BONUS)</option>
+              <option value="REDEEM">Trừ điểm quy đổi (REDEEM)</option>
+              <option value="EXPIRE">Hết hạn điểm (EXPIRE)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="adj-pts" class="field-label">Số điểm <span class="req">*</span></label>
+            <input id="adj-pts" type="number" min="1" class="text-input" name="adjustPoints" [(ngModel)]="adjustPoints" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="adj-note" class="field-label">Lý do điều chỉnh <span class="req">*</span></label>
+          <input id="adj-note" type="text" class="text-input" name="adjustNote" [(ngModel)]="adjustNote" placeholder="VD: Quà tri ân khách hàng thân thiết" required />
+        </div>
+        <footer class="modal-footer">
+          <button type="button" class="secondary-btn" (click)="closeAdjustModal()">Hủy</button>
+          <button type="submit" class="primary-btn" [disabled]="isSavingAdjust()">
+            {{ isSavingAdjust() ? 'Đang ghi sổ...' : 'Xác nhận ghi sổ' }}
+          </button>
+        </footer>
+      </form>
+    </section>
+  </div>
+}

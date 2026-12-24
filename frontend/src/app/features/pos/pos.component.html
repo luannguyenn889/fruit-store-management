@@ -117,10 +117,30 @@
         @if (selectedCustomer(); as cust) {
           <div class="selected-customer-pill">
             <div>
-              <div class="cust-name">{{ cust.full_name }}</div>
-              <div class="cust-sub">
-                {{ cust.phone || 'Chưa có SĐT' }} • {{ cust.loyalty_points }} điểm
+              <div class="cust-name">
+                {{ cust.full_name }}
+                @if (cust.is_loyalty_member) {
+                  <span class="pos-tier-pill">{{ cust.tier || 'STANDARD' }}</span>
+                }
               </div>
+              <div class="cust-sub">
+                {{ cust.phone || 'Chưa có SĐT' }}
+                @if (cust.is_loyalty_member) {
+                  • {{ cust.loyalty_points }} điểm
+                } @else {
+                  • Chưa đăng ký thành viên
+                }
+              </div>
+              @if (!cust.is_loyalty_member) {
+                <label class="pos-enroll-optin">
+                  <input
+                    type="checkbox"
+                    [ngModel]="enrollSelectedCustomerLoyalty()"
+                    (ngModelChange)="enrollSelectedCustomerLoyalty.set($event)"
+                  />
+                  <span>Khách đồng ý đăng ký thành viên tích điểm</span>
+                </label>
+              }
             </div>
             <button type="button" class="ghost-btn compact-btn" (click)="clearCustomer()">
               Đổi
@@ -131,9 +151,11 @@
             <input
               type="text"
               [(ngModel)]="customerSearchQuery"
+              (ngModelChange)="onCustomerSearchQueryChange()"
               (keyup.enter)="searchCustomers()"
               placeholder="Nhập SĐT hoặc tên khách (để trống = vãng lai)"
               class="text-input"
+              aria-label="Tìm khách hàng theo số điện thoại hoặc tên"
             />
             <button
               type="button"
@@ -141,7 +163,7 @@
               [disabled]="isSearchingCustomers()"
               (click)="searchCustomers()"
             >
-              Tìm
+              {{ isSearchingCustomers() ? 'Đang tìm...' : 'Tìm' }}
             </button>
           </div>
 
@@ -157,6 +179,17 @@
                   <span class="cust-sub">{{ c.phone || c.email || '—' }}</span>
                 </button>
               }
+            </div>
+          } @else if (hasSearchedCustomers() && !isSearchingCustomers()) {
+            <div class="customer-empty-state" role="status" aria-live="polite">
+              <span>Không tìm thấy khách hàng khớp "{{ lastCustomerSearchQuery() }}".</span>
+              <button
+                type="button"
+                class="link-btn"
+                (click)="openCreateCustomerModal()"
+              >
+                + Tạo khách mới
+              </button>
             </div>
           }
         }
@@ -263,7 +296,84 @@
           </div>
 
           <div class="summary-row input-row">
-            <label for="pos-discount-input">Giảm giá (đ)</label>
+            <label for="pos-coupon-input">Mã khuyến mãi</label>
+            <div class="pos-coupon-inline">
+              <input
+                id="pos-coupon-input"
+                type="text"
+                [ngModel]="couponCode()"
+                (ngModelChange)="couponCode.set($event)"
+                (keyup.enter)="validatePosCoupon()"
+                placeholder="VD: FRESH10"
+                class="text-input pos-coupon-field"
+              />
+              <button
+                type="button"
+                class="secondary-btn compact-btn"
+                [disabled]="isCheckingPosCoupon() || cart().length === 0"
+                (click)="validatePosCoupon()"
+              >
+                Áp mã
+              </button>
+            </div>
+          </div>
+
+          @if (selectedCustomer(); as cust) {
+            @if (cust.is_loyalty_member && cust.loyalty_points > 0) {
+              <div class="summary-row input-row">
+                <label for="pos-redeem-pts-input">
+                  Đổi điểm (1đ = 1.000₫)
+                  <span class="pos-pts-hint">Có {{ cust.loyalty_points }}đ · tối đa {{ maxRedeemablePoints() }}đ</span>
+                </label>
+                <div class="pos-coupon-inline">
+                  <input
+                    id="pos-redeem-pts-input"
+                    type="number"
+                    min="0"
+                    [max]="maxRedeemablePoints()"
+                    [ngModel]="pointsToRedeem()"
+                    (ngModelChange)="onPointsToRedeemChange($event)"
+                    (keyup.enter)="validatePosCoupon()"
+                    class="text-input pos-pts-field"
+                  />
+                  <button
+                    type="button"
+                    class="secondary-btn compact-btn"
+                    [disabled]="isCheckingPosCoupon() || cart().length === 0"
+                    (click)="validatePosCoupon()"
+                  >
+                    Áp dụng
+                  </button>
+                </div>
+              </div>
+            }
+          }
+
+          @if (posCouponError()) {
+            <div class="pos-coupon-err" role="alert">{{ posCouponError() }}</div>
+          } @else if (posCouponPreview(); as pv) {
+            @if (+pv.coupon_discount_amount > 0) {
+              <div class="summary-row pos-disc-ok">
+                <span>Mã {{ pv.coupon_code }}</span>
+                <strong>-{{ formatVnd(pv.coupon_discount_amount) }}</strong>
+              </div>
+            }
+            @if (+pv.tier_discount_amount > 0) {
+              <div class="summary-row pos-disc-ok">
+                <span>Ưu đãi hạng thành viên</span>
+                <strong>-{{ formatVnd(pv.tier_discount_amount) }}</strong>
+              </div>
+            }
+            @if (+(pv.points_discount_amount || 0) > 0) {
+              <div class="summary-row pos-disc-ok">
+                <span>Đổi {{ pv.points_redeemed }} điểm</span>
+                <strong>-{{ formatVnd(pv.points_discount_amount) }}</strong>
+              </div>
+            }
+          }
+
+          <div class="summary-row input-row">
+            <label for="pos-discount-input">Giảm giá tại quầy (đ)</label>
             <input
               id="pos-discount-input"
               type="number"
@@ -415,6 +525,26 @@
             class="text-input"
           />
         </div>
+
+        <div class="form-group">
+          <label for="new-cust-dob" class="field-label">Ngày sinh (nhận voucher sinh nhật)</label>
+          <input
+            id="new-cust-dob"
+            type="date"
+            name="newCustomerDob"
+            [(ngModel)]="newCustomerDob"
+            class="text-input"
+          />
+        </div>
+
+        <label class="pos-enroll-modal-box">
+          <input
+            type="checkbox"
+            name="newCustomerIsLoyaltyMember"
+            [(ngModel)]="newCustomerIsLoyaltyMember"
+          />
+          <span>Khách hàng đồng ý đăng ký thành viên thân thiết để tích điểm & xét hạng VIP</span>
+        </label>
 
         <div class="modal-footer">
           <button type="button" class="ghost-btn" (click)="closeCustomerModal()">Hủy</button>
@@ -574,12 +704,24 @@
 
           <div class="receipt-totals">
             <div><span>Tạm tính:</span> <span>{{ formatVnd(order.subtotal) }}</span></div>
+            @if (order.coupon_code_snapshot) {
+              <div><span>Mã {{ order.coupon_code_snapshot }}:</span> <span>-{{ formatVnd(order.coupon_discount_amount || 0) }}</span></div>
+            }
+            @if (+(order.tier_discount_amount || 0) > 0) {
+              <div><span>Ưu đãi hạng:</span> <span>-{{ formatVnd(order.tier_discount_amount || 0) }}</span></div>
+            }
+            @if ((order.points_redeemed || 0) > 0) {
+              <div><span>Đổi {{ order.points_redeemed }} điểm:</span> <span>-{{ formatVnd(order.points_discount_amount || 0) }}</span></div>
+            }
             @if (+order.discount_amount > 0) {
-              <div><span>Giảm giá:</span> <span>-{{ formatVnd(order.discount_amount) }}</span></div>
+              <div><span>Tổng giảm giá:</span> <span>-{{ formatVnd(order.discount_amount) }}</span></div>
             }
             <div class="receipt-grand">
               <span>TỔNG CỘNG:</span> <strong>{{ formatVnd(order.total_amount) }}</strong>
             </div>
+            @if ((order.points_earned || 0) > 0) {
+              <div><span>Điểm tích lũy:</span> <strong>+{{ order.points_earned }} điểm</strong></div>
+            }
             @if (receiptPayment()?.method === 'CASH') {
               <div><span>Tiền khách đưa:</span> <span>{{ formatVnd(receiptCashGiven()) }}</span></div>
               <div><span>Tiền thừa:</span> <span>{{ formatVnd(receiptChangeDue()) }}</span></div>

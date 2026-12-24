@@ -39,6 +39,7 @@ from app.models.order import (
     OrderStatusHistory,
 )
 from app.repositories.order_repository import OrderRepository
+from app.schemas.coupon import CouponValidateRequest, CouponValidateResponse
 from app.schemas.order import (
     CustomerAddressCreate,
     CustomerAddressResponse,
@@ -59,6 +60,8 @@ from app.schemas.order import (
     OrderStatusUpdateRequest,
     OrderSummaryResponse,
 )
+from app.services.coupon_service import CouponService, EvaluatedCoupon
+from app.services.loyalty_service import LoyaltyService
 
 logger = logging.getLogger("order-service")
 
@@ -93,6 +96,8 @@ class OrderService:
     ) -> None:
         self.session = session
         self.repo = OrderRepository(session)
+        self.loyalty_service = LoyaltyService(session)
+        self.coupon_service = CouponService(session)
         self._http_client = http_client
 
     # =========================================================================
@@ -125,6 +130,13 @@ class OrderService:
             full_name=customer.full_name,
             phone=customer.phone,
             email=customer.email,
+            is_loyalty_member=customer.is_loyalty_member,
+            loyalty_enrolled_at=customer.loyalty_enrolled_at,
+            tier=customer.tier,
+            total_spent_12m=customer.total_spent_12m,
+            date_of_birth=customer.date_of_birth,
+            tier_updated_at=customer.tier_updated_at,
+            tier_expires_at=customer.tier_expires_at,
             loyalty_points=customer.loyalty_points,
             addresses=[CustomerAddressResponse.model_validate(a) for a in addresses],
             created_at=customer.created_at,
@@ -147,6 +159,13 @@ class OrderService:
             payment_status=order.payment_status,
             subtotal=order.subtotal,
             discount_amount=order.discount_amount,
+            coupon_id=order.coupon_id,
+            coupon_code_snapshot=order.coupon_code_snapshot,
+            coupon_discount_amount=order.coupon_discount_amount,
+            tier_discount_amount=order.tier_discount_amount,
+            points_redeemed=order.points_redeemed,
+            points_discount_amount=order.points_discount_amount,
+            points_earned=order.points_earned,
             shipping_fee=order.shipping_fee,
             total_amount=order.total_amount,
             shipping_address_snapshot=order.shipping_address_snapshot,
@@ -497,6 +516,8 @@ class OrderService:
         *,
         actor: Actor,
         search: Optional[str] = None,
+        tier: Optional[str] = None,
+        is_loyalty_member: Optional[bool] = None,
         page: int = 1,
         limit: int = 20,
     ) -> CustomerListResponse:
@@ -505,6 +526,8 @@ class OrderService:
         customers, total = await self.repo.list_customers(
             search=search,
             user_id=filter_user_id,
+            tier=tier,
+            is_loyalty_member=is_loyalty_member,
             page=page,
             limit=limit,
         )
@@ -563,11 +586,15 @@ class OrderService:
                     details={"user_id": str(linked_user_id)},
                 )
 
+        now = _utc_now()
         customer = Customer(
             user_id=linked_user_id,
             full_name=payload.full_name,
             phone=payload.phone,
             email=payload.email,
+            date_of_birth=payload.date_of_birth,
+            is_loyalty_member=payload.is_loyalty_member,
+            loyalty_enrolled_at=now if payload.is_loyalty_member else None,
         )
         self.repo.add_customer(customer)
 
@@ -615,9 +642,13 @@ class OrderService:
                     details={"phone": new_phone},
                 )
 
+        now = _utc_now()
+        was_member = customer.is_loyalty_member
         for field_name, field_value in updates.items():
             setattr(customer, field_name, field_value)
-        customer.updated_at = _utc_now()
+        if not was_member and customer.is_loyalty_member and customer.loyalty_enrolled_at is None:
+            customer.loyalty_enrolled_at = now
+        customer.updated_at = now
 
         try:
             await self.session.commit()
@@ -741,6 +772,100 @@ class OrderService:
             )
         return customer.id
 
+    async def preview_coupon_and_pricing(
+        self,
+        payload: CouponValidateRequest,
+        *,
+        actor: Actor,
+        request_id: Optional[str] = None,
+    ) -> CouponValidateResponse:
+        """
+        Xem trước mức giảm giá (mã khuyến mãi + ưu đãi hạng thành viên + đổi điểm)
+        cho giỏ hàng hiện tại mà KHÔNG giữ lượt mã hay giữ tồn kho.
+        """
+        customer: Optional[Customer] = None
+        if actor.role == "CUSTOMER":
+            customer = await self.repo.get_customer_by_user_id(actor.id)
+        elif payload.customer_id is not None:
+            customer = await self.repo.get_customer_by_id(payload.customer_id)
+            if not customer:
+                raise AppError(
+                    status_code=404,
+                    code="CUSTOMER_NOT_FOUND",
+                    message=f"Không tìm thấy khách hàng {payload.customer_id}.",
+                )
+
+        catalog_map = await self.fetch_catalog_products(
+            (item.product_id for item in payload.items),
+            request_id=request_id,
+        )
+        subtotal = ZERO_MONEY
+        item_lines: List[Tuple[UUID, Decimal, Decimal]] = []
+        for req_item in payload.items:
+            product_data = catalog_map[req_item.product_id]
+            unit_price = self._quantize_money(Decimal(str(product_data["price"])))
+            line_total = self._quantize_money(req_item.quantity * unit_price)
+            subtotal += line_total
+            item_lines.append((req_item.product_id, req_item.quantity, line_total))
+        subtotal = self._quantize_money(subtotal)
+
+        original_shipping = self._quantize_money(payload.shipping_fee)
+        (
+            tier_discount,
+            effective_shipping,
+            tier_freeship,
+        ) = self.loyalty_service.calculate_tier_perks(customer, subtotal, original_shipping)
+
+        evaluated: Optional[EvaluatedCoupon] = None
+        coupon_discount = ZERO_MONEY
+        message = "Tính toán tạm tính thành công."
+        if payload.code:
+            evaluated = await self.coupon_service.validate_and_calculate_discount(
+                code=payload.code,
+                channel=payload.channel,
+                customer=customer,
+                item_lines=item_lines,
+                subtotal=subtotal,
+                effective_shipping_fee=effective_shipping,
+            )
+            coupon_discount = evaluated.discount_amount
+            message = evaluated.message
+
+        points_discount = self.loyalty_service.validate_points_redemption(
+            customer, payload.points_to_redeem, subtotal
+        )
+
+        # Cộng dồn ưu đãi hạng + mã khuyến mãi + điểm đổi (chặn trần tổng đơn)
+        max_cap = self._quantize_money(subtotal + effective_shipping)
+        total_discount = min(
+            max_cap,
+            self._quantize_money(tier_discount + coupon_discount + points_discount),
+        )
+        estimated_total = self._quantize_money(subtotal - total_discount + effective_shipping)
+        eligible_merch = max(ZERO_MONEY, self._quantize_money(subtotal - total_discount))
+        estimated_points = self.loyalty_service.calculate_points_to_earn(
+            customer, eligible_merch
+        )
+
+        return CouponValidateResponse(
+            valid=True,
+            coupon_id=evaluated.coupon.id if evaluated else None,
+            coupon_code=evaluated.coupon.code if evaluated else None,
+            discount_type=evaluated.coupon.discount_type if evaluated else None,  # type: ignore[arg-type]
+            subtotal=subtotal,
+            coupon_discount_amount=coupon_discount,
+            tier_discount_amount=tier_discount,
+            points_redeemed=payload.points_to_redeem,
+            points_discount_amount=points_discount,
+            original_shipping_fee=original_shipping,
+            effective_shipping_fee=effective_shipping,
+            tier_freeship_applied=tier_freeship,
+            total_discount_amount=total_discount,
+            estimated_total=estimated_total,
+            estimated_points_earned=estimated_points,
+            message=message,
+        )
+
     async def create_order(
         self,
         payload: OrderCreateRequest,
@@ -752,16 +877,28 @@ class OrderService:
         """
         Tạo đơn hàng POS hoặc ONLINE (FR-D01..D03, BR-06..08, AC-02, AC-03, AC-05, AC-12):
         1. Kiểm tra kênh hợp lệ theo vai trò (`CUSTOMER` chỉ được tạo `ONLINE`).
-        2. Kiểm tra `Idempotency-Key` (trùng trả lại đơn cũ, không giữ kho 2 lần).
-        3. Gọi Catalog Service lấy snapshot (`sku`, `name`, `unit`, `price`).
-        4. Gọi Inventory Service giữ hàng FEFO (thiếu hàng trả `400 INSUFFICIENT_STOCK` và KHÔNG lưu đơn).
-        5. Lưu `orders`, `order_items` (snapshot) và `order_status_history`.
+        2. Chặn `discount_amount > 0` từ client trên kênh `ONLINE` (chỉ chấp nhận `coupon_code`).
+        3. Kiểm tra `Idempotency-Key` (trùng trả lại đơn cũ, không giữ kho/mã 2 lần).
+        4. Gọi Catalog Service lấy snapshot (`sku`, `name`, `unit`, `price`).
+        5. Tính ưu đãi hạng thành viên (nếu đã đăng ký thành viên), xác thực `coupon_code`
+           và `points_to_redeem` (cộng dồn giảm giá).
+        6. Gọi Inventory Service giữ hàng FEFO (thiếu hàng trả `400 INSUFFICIENT_STOCK`).
+        7. Trong 1 transaction: lưu `orders`/`order_items`/`order_status_history`, giữ lượt mã
+           nguyên tử (`RESERVED`), trừ điểm quy đổi (`REDEEM`). Nếu lỗi -> rollback & nhả kho.
         """
         if actor.role == "CUSTOMER" and payload.channel != "ONLINE":
             raise AppError(
                 status_code=403,
                 code="FORBIDDEN",
                 message="Khách hàng chỉ được phép tạo đơn đặt hàng trực tuyến (ONLINE).",
+            )
+
+        if payload.channel == "ONLINE" and self._quantize_money(payload.discount_amount) > ZERO_MONEY:
+            raise AppError(
+                status_code=400,
+                code="MANUAL_DISCOUNT_NOT_ALLOWED_ONLINE",
+                message="Kênh ONLINE không cho phép tự truyền discount_amount; vui lòng sử dụng mã khuyến mãi (coupon_code).",
+                details={"discount_amount": f"{self._quantize_money(payload.discount_amount):.2f}"},
             )
 
         idem_key = (header_idempotency_key or payload.idempotency_key or "").strip()
@@ -791,6 +928,18 @@ class OrderService:
             return self._to_order_detail(existing)
 
         resolved_customer_id = await self._resolve_customer_for_order(payload, actor)
+        customer_obj: Optional[Customer] = None
+        if resolved_customer_id is not None:
+            customer_obj = await self.repo.get_customer_by_id(resolved_customer_id)
+            if (
+                customer_obj is not None
+                and payload.enroll_loyalty
+                and not customer_obj.is_loyalty_member
+            ):
+                now_enroll = _utc_now()
+                customer_obj.is_loyalty_member = True
+                customer_obj.loyalty_enrolled_at = now_enroll
+                customer_obj.updated_at = now_enroll
 
         catalog_map = await self.fetch_catalog_products(
             (item.product_id for item in payload.items),
@@ -800,6 +949,7 @@ class OrderService:
         # Tính snapshot từng dòng bằng Decimal & gom tổng số lượng theo product_id để giữ kho
         merged_quantities: Dict[UUID, Decimal] = {}
         order_items_models: List[OrderItem] = []
+        item_lines: List[Tuple[UUID, Decimal, Decimal]] = []
         subtotal = ZERO_MONEY
 
         for req_item in payload.items:
@@ -807,6 +957,7 @@ class OrderService:
             unit_price = self._quantize_money(Decimal(str(product_data["price"])))
             line_total = self._quantize_money(req_item.quantity * unit_price)
             subtotal += line_total
+            item_lines.append((req_item.product_id, req_item.quantity, line_total))
 
             merged_quantities[req_item.product_id] = (
                 merged_quantities.get(req_item.product_id, Decimal("0.000"))
@@ -826,21 +977,68 @@ class OrderService:
             )
 
         subtotal = self._quantize_money(subtotal)
-        discount_amount = self._quantize_money(payload.discount_amount)
-        shipping_fee = self._quantize_money(payload.shipping_fee)
+        requested_shipping_fee = self._quantize_money(payload.shipping_fee)
+        manual_pos_discount = (
+            self._quantize_money(payload.discount_amount)
+            if payload.channel == "POS"
+            else ZERO_MONEY
+        )
 
-        if discount_amount > subtotal + shipping_fee:
+        # Tính ưu đãi tự động theo hạng (chỉ khi khách đã đăng ký thành viên)
+        (
+            tier_discount_amount,
+            effective_shipping_fee,
+            _tier_freeship,
+        ) = self.loyalty_service.calculate_tier_perks(
+            customer_obj, subtotal, requested_shipping_fee
+        )
+
+        # Kiểm tra trước giảm giá thủ công POS
+        if manual_pos_discount > subtotal + effective_shipping_fee:
             raise AppError(
                 status_code=400,
                 code="INVALID_DISCOUNT_AMOUNT",
                 message="Số tiền giảm giá không được vượt quá tổng tiền hàng và phí giao hàng.",
                 details={
                     "subtotal": f"{subtotal:.2f}",
-                    "discount_amount": f"{discount_amount:.2f}",
+                    "discount_amount": f"{manual_pos_discount:.2f}",
                 },
             )
 
-        total_amount = self._quantize_money(subtotal - discount_amount + shipping_fee)
+        # Xác thực mã khuyến mãi phía server (trước khi giữ kho FEFO)
+        evaluated_coupon: Optional[EvaluatedCoupon] = None
+        coupon_discount_amount = ZERO_MONEY
+        if payload.coupon_code:
+            evaluated_coupon = await self.coupon_service.validate_and_calculate_discount(
+                code=payload.coupon_code,
+                channel=payload.channel,
+                customer=customer_obj,
+                item_lines=item_lines,
+                subtotal=subtotal,
+                effective_shipping_fee=effective_shipping_fee,
+            )
+            coupon_discount_amount = evaluated_coupon.discount_amount
+
+        # Xác thực đổi điểm tích lũy (nếu có)
+        points_to_redeem = payload.points_to_redeem
+        points_discount_amount = self.loyalty_service.validate_points_redemption(
+            customer_obj, points_to_redeem, subtotal
+        )
+
+        # Cộng dồn ưu đãi hạng + mã khuyến mãi + điểm đổi (+ giảm giá POS nếu có), chặn trần tổng đơn
+        max_order_cap = self._quantize_money(subtotal + effective_shipping_fee)
+        discount_amount = min(
+            max_order_cap,
+            self._quantize_money(
+                manual_pos_discount
+                + tier_discount_amount
+                + coupon_discount_amount
+                + points_discount_amount
+            ),
+        )
+        total_amount = self._quantize_money(
+            subtotal - discount_amount + effective_shipping_fee
+        )
         order_id = uuid4()
 
         # Gọi Inventory Service giữ hàng FEFO trước khi lưu đơn hàng
@@ -872,7 +1070,16 @@ class OrderService:
                 payment_status="UNPAID",
                 subtotal=subtotal,
                 discount_amount=discount_amount,
-                shipping_fee=shipping_fee,
+                coupon_id=evaluated_coupon.coupon.id if evaluated_coupon else None,
+                coupon_code_snapshot=(
+                    evaluated_coupon.coupon.code if evaluated_coupon else None
+                ),
+                coupon_discount_amount=coupon_discount_amount,
+                tier_discount_amount=tier_discount_amount,
+                points_redeemed=points_to_redeem,
+                points_discount_amount=points_discount_amount,
+                points_earned=0,
+                shipping_fee=effective_shipping_fee,
                 total_amount=total_amount,
                 shipping_address_snapshot=payload.shipping_address_snapshot,
                 note=payload.note,
@@ -927,6 +1134,25 @@ class OrderService:
             )
 
         try:
+            if evaluated_coupon is not None:
+                await self.coupon_service.reserve_coupon_in_tx(
+                    coupon=evaluated_coupon.coupon,
+                    order_id=saved_order.id,
+                    customer_id=resolved_customer_id,
+                    discount_amount=coupon_discount_amount,
+                    now=now,
+                )
+
+            if points_to_redeem > 0 and resolved_customer_id is not None:
+                await self.loyalty_service.redeem_points_in_tx(
+                    customer_id=resolved_customer_id,
+                    order_id=saved_order.id,
+                    points_to_redeem=points_to_redeem,
+                    subtotal=subtotal,
+                    actor_id=actor.id,
+                    now=now,
+                )
+
             await self.session.commit()
         except IntegrityError:
             await self.session.rollback()
@@ -1075,20 +1301,25 @@ class OrderService:
                 },
             )
 
+        now = _utc_now()
+        became_paid = False
+        released_unpaid = False
         if target_status == "PAID" and order.payment_status != "PAID":
             if order.reservation_id is not None:
                 await self.commit_inventory_reservation(
                     order.reservation_id, actor_id=actor.id, request_id=request_id
                 )
             order.payment_status = "PAID"
+            became_paid = True
         elif target_status in ("CANCELLED", "EXPIRED") and order.payment_status != "PAID":
             if order.reservation_id is not None:
                 await self.release_inventory_reservation(
                     order.reservation_id, actor_id=actor.id, request_id=request_id
                 )
+            released_unpaid = True
 
         order.status = target_status
-        order.updated_at = _utc_now()
+        order.updated_at = now
         self.repo.add_status_history(
             OrderStatusHistory(
                 order_id=order.id,
@@ -1098,6 +1329,23 @@ class OrderService:
                 changed_by_user_id=actor.id,
             )
         )
+
+        if became_paid:
+            await self.coupon_service.mark_coupon_redeemed_in_tx(order.id, now)
+            await self.loyalty_service.earn_points_and_update_tier_in_tx(
+                order=order, actor_id=actor.id, now=now
+            )
+        elif released_unpaid:
+            release_reason = payload.note or f"Đơn chuyển trạng thái {target_status}"
+            await self.coupon_service.release_coupon_in_tx(order.id, release_reason, now)
+            await self.loyalty_service.restore_redeemed_points_in_tx(
+                order=order,
+                reason=release_reason,
+                actor_id=actor.id,
+                key_prefix="redeem_release",
+                now=now,
+            )
+
         await self.session.commit()
 
         updated = await self.repo.get_order_by_id(order.id)
@@ -1147,14 +1395,16 @@ class OrderService:
                     details={"status": order.status},
                 )
 
-        if order.reservation_id is not None and order.payment_status != "PAID":
+        now = _utc_now()
+        was_unpaid = order.payment_status != "PAID"
+        if order.reservation_id is not None and was_unpaid:
             await self.release_inventory_reservation(
                 order.reservation_id, actor_id=actor.id, request_id=request_id
             )
 
         previous_status = order.status
         order.status = "CANCELLED"
-        order.updated_at = _utc_now()
+        order.updated_at = now
         self.repo.add_status_history(
             OrderStatusHistory(
                 order_id=order.id,
@@ -1164,6 +1414,15 @@ class OrderService:
                 changed_by_user_id=actor.id,
             )
         )
+        if was_unpaid:
+            await self.coupon_service.release_coupon_in_tx(order.id, payload.reason, now)
+            await self.loyalty_service.restore_redeemed_points_in_tx(
+                order=order,
+                reason=payload.reason,
+                actor_id=actor.id,
+                key_prefix="redeem_release",
+                now=now,
+            )
         await self.session.commit()
 
         updated = await self.repo.get_order_by_id(order.id)
@@ -1203,14 +1462,23 @@ class OrderService:
             previous_status = order.status
             order.status = "EXPIRED"
             order.updated_at = now
+            expire_note = f"Tự động hủy do quá hạn thanh toán ({settings.ORDER_PAYMENT_TTL_MINUTES} phút)"
             self.repo.add_status_history(
                 OrderStatusHistory(
                     order_id=order.id,
                     old_status=previous_status,
                     new_status="EXPIRED",
-                    note=f"Tự động hủy do quá hạn thanh toán ({settings.ORDER_PAYMENT_TTL_MINUTES} phút)",
+                    note=expire_note,
                     changed_by_user_id=actor_id,
                 )
+            )
+            await self.coupon_service.release_coupon_in_tx(order.id, expire_note, now)
+            await self.loyalty_service.restore_redeemed_points_in_tx(
+                order=order,
+                reason=expire_note,
+                actor_id=actor_id,
+                key_prefix="redeem_release",
+                now=now,
             )
             expired_ids.append(order.id)
 
@@ -1275,11 +1543,12 @@ class OrderService:
                 request_id=request_id,
             )
 
+        now = _utc_now()
         previous_status = order.status
         order.payment_status = "PAID"
         if order.status == "PENDING_PAYMENT":
             order.status = "PAID"
-        order.updated_at = _utc_now()
+        order.updated_at = now
 
         note_parts = [
             f"Thanh toán thành công ({payload.method})",
@@ -1297,6 +1566,12 @@ class OrderService:
                 note="; ".join(note_parts),
                 changed_by_user_id=payload.performed_by_user_id,
             )
+        )
+        await self.coupon_service.mark_coupon_redeemed_in_tx(order.id, now)
+        await self.loyalty_service.earn_points_and_update_tier_in_tx(
+            order=order,
+            actor_id=payload.performed_by_user_id,
+            now=now,
         )
         await self.session.commit()
 
@@ -1341,20 +1616,30 @@ class OrderService:
                 request_id=request_id,
             )
 
+        now = _utc_now()
         previous_status = order.status
         order.payment_status = "FAILED"
         if order.status == "PENDING_PAYMENT":
             order.status = "CANCELLED"
-        order.updated_at = _utc_now()
+        order.updated_at = now
 
+        fail_note = f"Thanh toán thất bại (payment_id={payload.payment_id}): {payload.reason}"
         self.repo.add_status_history(
             OrderStatusHistory(
                 order_id=order.id,
                 old_status=previous_status,
                 new_status=order.status,
-                note=f"Thanh toán thất bại (payment_id={payload.payment_id}): {payload.reason}",
+                note=fail_note,
                 changed_by_user_id=payload.performed_by_user_id,
             )
+        )
+        await self.coupon_service.release_coupon_in_tx(order.id, fail_note, now)
+        await self.loyalty_service.restore_redeemed_points_in_tx(
+            order=order,
+            reason=fail_note,
+            actor_id=payload.performed_by_user_id,
+            key_prefix="redeem_release",
+            now=now,
         )
         await self.session.commit()
 
@@ -1378,9 +1663,10 @@ class OrderService:
         if order.payment_status == "REFUNDED":
             return self._to_order_detail(order)
 
+        now = _utc_now()
         previous_status = order.status
         order.payment_status = "REFUNDED"
-        order.updated_at = _utc_now()
+        order.updated_at = now
 
         self.repo.add_status_history(
             OrderStatusHistory(
@@ -1394,6 +1680,12 @@ class OrderService:
                 ),
                 changed_by_user_id=payload.performed_by_user_id,
             )
+        )
+        await self.loyalty_service.clawback_points_on_refund_in_tx(
+            order=order,
+            refund_id=payload.refund_id,
+            actor_id=payload.performed_by_user_id,
+            now=now,
         )
         await self.session.commit()
 

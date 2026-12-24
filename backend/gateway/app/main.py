@@ -139,6 +139,8 @@ async def forward_request(
         (
             "/api/v1/auth/internal",
             "/api/v1/orders/internal",
+            "/api/v1/coupons/internal",
+            "/api/v1/loyalty/internal",
             "/api/v1/payments/internal",
             "/api/v1/reports/internal",
         )
@@ -365,6 +367,48 @@ async def proxy_orders(request: Request, path: str = "") -> Response:  # noqa: A
 )
 async def proxy_customers(request: Request, path: str = "") -> Response:  # noqa: ARG001
     """Định tuyến mọi request `/api/v1/customers` và `/api/v1/customers/*` sang `order-service`."""
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.ORDER_SERVICE_URL,
+        service_label="order-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/coupons",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Coupon Proxy"],
+    summary="Chuyển tiếp yêu cầu mã khuyến mãi sang Order Service (:8004)",
+)
+@app.api_route(
+    "/api/v1/coupons/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Coupon Proxy"],
+    summary="Chuyển tiếp các yêu cầu mã khuyến mãi sang Order Service (:8004)",
+)
+async def proxy_coupons(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/coupons` và `/api/v1/coupons/*` sang `order-service`."""
+    return await forward_request(
+        request=request,
+        upstream_base_url=settings.ORDER_SERVICE_URL,
+        service_label="order-service",
+    )
+
+
+@app.api_route(
+    "/api/v1/loyalty",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Loyalty Proxy"],
+    summary="Chuyển tiếp yêu cầu chương trình khách hàng thân thiết sang Order Service (:8004)",
+)
+@app.api_route(
+    "/api/v1/loyalty/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    tags=["Loyalty Proxy"],
+    summary="Chuyển tiếp các yêu cầu khách hàng thân thiết sang Order Service (:8004)",
+)
+async def proxy_loyalty(request: Request, path: str = "") -> Response:  # noqa: ARG001
+    """Định tuyến mọi request `/api/v1/loyalty` và `/api/v1/loyalty/*` sang `order-service`."""
     return await forward_request(
         request=request,
         upstream_base_url=settings.ORDER_SERVICE_URL,

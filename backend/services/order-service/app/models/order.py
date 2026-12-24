@@ -9,14 +9,15 @@ Nhiệm vụ: Định nghĩa 5 ORM models SQLAlchemy 2.0 Async cho `fruitstore_o
           Tuân thủ NFR-K04: Khóa chính `UUID`, tiền tệ `NUMERIC(14,2)`, khối lượng `NUMERIC(10,3)`.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 import uuid
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -32,6 +33,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
+if TYPE_CHECKING:
+    from app.models.coupon import Coupon, CouponRedemption
+    from app.models.loyalty import LoyaltyPointLedger
+
 
 class Customer(Base):
     """Bảng `customers`: Hồ sơ khách hàng mua hàng tại POS hoặc Online."""
@@ -39,6 +44,13 @@ class Customer(Base):
     __tablename__ = "customers"
     __table_args__ = (
         CheckConstraint("loyalty_points >= 0", name="chk_customers_loyalty_points_nonneg"),
+        CheckConstraint(
+            "tier IN ('STANDARD', 'SILVER', 'GOLD', 'VIP')",
+            name="chk_customers_tier",
+        ),
+        CheckConstraint(
+            "total_spent_12m >= 0", name="chk_customers_total_spent_12m_nonneg"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -52,6 +64,32 @@ class Customer(Base):
         String(20), unique=True, nullable=True, index=True
     )
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    is_loyalty_member: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE"), index=True
+    )
+    loyalty_enrolled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    tier: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="STANDARD",
+        server_default=text("'STANDARD'"),
+        index=True,
+    )
+    total_spent_12m: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default=text("0"),
+    )
+    date_of_birth: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    tier_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    tier_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     loyalty_points: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
@@ -69,6 +107,15 @@ class Customer(Base):
         back_populates="customer", cascade="all, delete-orphan"
     )
     orders: Mapped[List["Order"]] = relationship(back_populates="customer")
+    loyalty_ledger: Mapped[List["LoyaltyPointLedger"]] = relationship(
+        back_populates="customer", cascade="all, delete-orphan"
+    )
+    coupon_redemptions: Mapped[List["CouponRedemption"]] = relationship(
+        back_populates="customer"
+    )
+    personal_coupons: Mapped[List["Coupon"]] = relationship(
+        back_populates="target_customer", cascade="all, delete-orphan"
+    )
 
 
 class CustomerAddress(Base):
@@ -117,6 +164,21 @@ class Order(Base):
         ),
         CheckConstraint("subtotal >= 0", name="chk_orders_subtotal_nonneg"),
         CheckConstraint("discount_amount >= 0", name="chk_orders_discount_nonneg"),
+        CheckConstraint(
+            "coupon_discount_amount >= 0", name="chk_orders_coupon_discount_nonneg"
+        ),
+        CheckConstraint(
+            "tier_discount_amount >= 0", name="chk_orders_tier_discount_nonneg"
+        ),
+        CheckConstraint(
+            "points_redeemed >= 0", name="chk_orders_points_redeemed_nonneg"
+        ),
+        CheckConstraint(
+            "points_discount_amount >= 0", name="chk_orders_points_discount_nonneg"
+        ),
+        CheckConstraint(
+            "points_earned >= 0", name="chk_orders_points_earned_nonneg"
+        ),
         CheckConstraint("shipping_fee >= 0", name="chk_orders_shipping_fee_nonneg"),
         CheckConstraint("total_amount >= 0", name="chk_orders_total_amount_nonneg"),
         Index("idx_orders_customer_created", "customer_id", text("created_at DESC")),
@@ -158,6 +220,39 @@ class Order(Base):
         default=Decimal("0.00"),
         server_default=text("0"),
     )
+    coupon_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("coupons.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    coupon_code_snapshot: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True
+    )
+    coupon_discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default=text("0"),
+    )
+    tier_discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default=text("0"),
+    )
+    points_redeemed: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    points_discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default=text("0"),
+    )
+    points_earned: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     shipping_fee: Mapped[Decimal] = mapped_column(
         Numeric(14, 2),
         nullable=False,
@@ -192,6 +287,9 @@ class Order(Base):
     )
     status_history: Mapped[List["OrderStatusHistory"]] = relationship(
         back_populates="order", cascade="all, delete-orphan"
+    )
+    coupon_redemption: Mapped[Optional["CouponRedemption"]] = relationship(
+        back_populates="order", uselist=False, cascade="all, delete-orphan"
     )
 
 

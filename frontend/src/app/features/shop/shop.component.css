@@ -1970,3 +1970,148 @@
     height: 44px;
   }
 }
+
+/* ============================================================================
+   COUPON & LOYALTY CHECKOUT BLOCK (STOREFRONT)
+   ============================================================================ */
+.coupon-checkout-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-hover);
+}
+
+.coupon-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.coupon-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 13.5px;
+  text-transform: uppercase;
+}
+
+.coupon-apply-btn,
+.coupon-clear-btn {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.coupon-apply-btn {
+  background: var(--color-brand-700);
+  color: #ffffff;
+}
+
+.coupon-apply-btn:hover:not(:disabled) {
+  background: var(--color-brand-800);
+}
+
+.coupon-clear-btn {
+  background: var(--color-surface);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger);
+}
+
+.voucher-quick-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.voucher-quick-chip {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.voucher-quick-chip.personal {
+  border-color: #f3d28c;
+  background: #fff8eb;
+  color: #a86400;
+}
+
+.voucher-quick-chip.active {
+  border-color: var(--color-brand-700);
+  background: var(--color-brand-100);
+  color: var(--color-brand-800);
+}
+
+.coupon-err-msg {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-danger);
+}
+
+.coupon-ok-msg {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-success);
+  font-weight: 500;
+}
+
+.loyalty-checkout-info {
+  border-top: 1px solid var(--color-border-light);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.redeem-pts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.redeem-pts-input {
+  width: 96px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  text-align: right;
+}
+
+.enroll-checkout-optin {
+  border-top: 1px solid var(--color-border-light);
+  padding-top: 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--color-brand-800);
+  cursor: pointer;
+}
+
+.summary-rows .discount-line {
+  color: var(--color-success);
+}
+
+.earn-preview-note {
+  margin: -4px 0 4px;
+  font-size: 12px;
+  color: var(--color-brand-700);
+}

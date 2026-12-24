@@ -60,7 +60,10 @@ def is_public_route(method: str, path: str) -> bool:
         "/api/v1/inventory/stock/public",
     }:
         return True
-    if upper_method == "GET" and normalized_path == "/api/v1/orders/health":
+    if upper_method == "GET" and normalized_path in {
+        "/api/v1/orders/health",
+        "/api/v1/loyalty/tiers",
+    }:
         return True
     if upper_method == "GET" and normalized_path == "/api/v1/payments/health":
         return True

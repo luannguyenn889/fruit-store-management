@@ -21,6 +21,8 @@ import { AuditLogsComponent } from './features/audit-logs/audit-logs.component';
 import { PosComponent } from './features/pos/pos.component';
 import { OrdersComponent } from './features/orders/orders.component';
 import { PaymentsComponent } from './features/payments/payments.component';
+import { CouponsComponent } from './features/coupons/coupons.component';
+import { CustomersComponent } from './features/customers/customers.component';
 import { ReportsComponent } from './features/reports/reports.component';
 import { LandingComponent } from './features/landing/landing.component';
 import { ShopComponent } from './features/shop/shop.component';
@@ -55,6 +57,16 @@ export const routes: Routes = [
   {
     path: 'payments',
     component: PaymentsComponent,
+    canActivate: [authGuard, roleGuard(['ADMIN', 'MANAGER', 'STAFF'])]
+  },
+  {
+    path: 'coupons',
+    component: CouponsComponent,
+    canActivate: [authGuard, roleGuard(['ADMIN', 'MANAGER', 'STAFF'])]
+  },
+  {
+    path: 'customers',
+    component: CustomersComponent,
     canActivate: [authGuard, roleGuard(['ADMIN', 'MANAGER', 'STAFF'])]
   },
   {

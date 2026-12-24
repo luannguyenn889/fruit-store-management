@@ -19,6 +19,15 @@ import {
   StorageCondition
 } from '../../core/services/catalog.service';
 import { ChatContextService } from '../../core/services/chat-context.service';
+import {
+  Coupon,
+  CouponService,
+  CouponValidateResponse
+} from '../../core/services/coupon.service';
+import {
+  CustomerLoyaltySummary,
+  LoyaltyService
+} from '../../core/services/loyalty.service';
 import { Order, OrderService } from '../../core/services/order.service';
 import { Payment, PaymentMethod, PaymentService } from '../../core/services/payment.service';
 import { InventoryService } from '../../core/services/inventory.service';
@@ -93,6 +102,22 @@ export class ShopComponent implements OnInit {
   isStickyBarDismissed = signal(false);
   shopView = signal<'catalog' | 'checkout'>('catalog');
 
+  // Khuyến mãi (Coupon) & Khách hàng thân thiết (Loyalty) tại Checkout ONLINE
+  myLoyalty = signal<CustomerLoyaltySummary | null>(null);
+  availableCoupons = signal<Coupon[]>([]);
+  couponCodeInput = signal('');
+  appliedCouponCode = signal<string | null>(null);
+  pointsToRedeem = signal(0);
+  enrollLoyaltyOnCheckout = signal(false);
+  pricingPreview = signal<CouponValidateResponse | null>(null);
+  isValidatingCoupon = signal(false);
+  couponValidationError = signal('');
+  estimatedPayableTotal = computed(() => {
+    const preview = this.pricingPreview();
+    if (preview) return Number(preview.estimated_total);
+    return this.cartSubtotal();
+  });
+
   private catalogService = inject(CatalogService);
   private inventoryService = inject(InventoryService);
   private route = inject(ActivatedRoute);
@@ -100,6 +125,8 @@ export class ShopComponent implements OnInit {
   private chatContext = inject(ChatContextService);
   private authService = inject(AuthService);
   private orderService = inject(OrderService);
+  private couponService = inject(CouponService);
+  private loyaltyService = inject(LoyaltyService);
   private paymentService = inject(PaymentService);
   private toastService = inject(ToastService);
   private cartBadgeService = inject(ShopCartBadgeService);
@@ -410,8 +437,83 @@ export class ShopComponent implements OnInit {
   goToCheckout(): void {
     this.isCartDrawerOpen.set(false);
     this.shopView.set('checkout');
+    this.loadCheckoutLoyaltyAndCoupons();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     this.focusAfterRender('#shop-cart .checkout-button');
+  }
+
+  loadCheckoutLoyaltyAndCoupons(): void {
+    if (!this.isCustomer()) return;
+    this.loyaltyService.getMyLoyalty().subscribe({
+      next: summary => {
+        this.myLoyalty.set(summary);
+        if (this.cart().length > 0) {
+          this.validateCheckoutPricing();
+        }
+      },
+      error: () => {}
+    });
+    this.couponService.getAvailableCoupons('ONLINE').subscribe({
+      next: list => this.availableCoupons.set(list),
+      error: () => {}
+    });
+  }
+
+  selectVoucherCode(code: string): void {
+    this.couponCodeInput.set(code);
+    this.applyCouponCode();
+  }
+
+  applyCouponCode(): void {
+    const code = this.couponCodeInput().trim().toUpperCase();
+    this.appliedCouponCode.set(code || null);
+    this.validateCheckoutPricing();
+  }
+
+  clearAppliedCoupon(): void {
+    this.couponCodeInput.set('');
+    this.appliedCouponCode.set(null);
+    this.couponValidationError.set('');
+    this.validateCheckoutPricing();
+  }
+
+  validateCheckoutPricing(): void {
+    if (!this.isCustomer() || this.cart().length === 0) {
+      this.pricingPreview.set(null);
+      return;
+    }
+    this.isValidatingCoupon.set(true);
+    this.couponValidationError.set('');
+    const code = this.appliedCouponCode();
+    const pts = Math.max(0, Math.floor(Number(this.pointsToRedeem() || 0)));
+
+    this.couponService
+      .validateCoupon({
+        code: code || null,
+        channel: 'ONLINE',
+        shipping_fee: '0.00',
+        points_to_redeem: pts,
+        items: this.cart().map(item => ({
+          product_id: item.product.id,
+          quantity: item.quantity.toFixed(3)
+        }))
+      })
+      .subscribe({
+        next: res => {
+          this.pricingPreview.set(res);
+          this.isValidatingCoupon.set(false);
+        },
+        error: err => {
+          this.isValidatingCoupon.set(false);
+          this.pricingPreview.set(null);
+          if (code) {
+            this.appliedCouponCode.set(null);
+          }
+          this.couponValidationError.set(
+            err?.error?.message || err?.error?.detail || 'Mã khuyến mãi hoặc điểm đổi không hợp lệ.'
+          );
+        }
+      });
   }
 
   backToCatalog(): void {
@@ -434,6 +536,9 @@ export class ShopComponent implements OnInit {
       {
         shipping_fee: '0.00',
         shipping_address_snapshot: null,
+        coupon_code: this.appliedCouponCode() || null,
+        points_to_redeem: Math.max(0, Math.floor(Number(this.pointsToRedeem() || 0))),
+        enroll_loyalty: this.enrollLoyaltyOnCheckout(),
         note: `Nhận tại cửa hàng: ${this.pickupLocation}`,
         items: this.cart().map(item => ({
           product_id: item.product.id,
@@ -446,6 +551,10 @@ export class ShopComponent implements OnInit {
         this.activeOrder.set(order);
         this.activePayment.set(null);
         this.paymentIdempotencyKey = `pay-${order.id}`;
+        this.appliedCouponCode.set(null);
+        this.couponCodeInput.set('');
+        this.pointsToRedeem.set(0);
+        this.pricingPreview.set(null);
         this.cart.set([]);
         this.persistCart();
         this.persistActiveOrder();
