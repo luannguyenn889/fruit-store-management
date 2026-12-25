@@ -9,10 +9,11 @@ Nhiệm vụ: Thực hiện toàn bộ truy vấn SQLAlchemy 2.0 Async đối v�
           - Ghi mới và truy vấn lịch sử thay đổi giá (`PriceHistory`).
 """
 
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional, Tuple
 from uuid import UUID
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -78,6 +79,7 @@ class ProductRepository:
         max_price: Optional[Decimal] = None,
         sort_by: Optional[str] = None,
         status: Optional[str] = None,
+        on_sale: Optional[bool] = None,
     ) -> Tuple[List[Product], int]:
         """
         Tìm kiếm, lọc và phân trang danh sách sản phẩm trái cây (FR-B01):
@@ -85,6 +87,7 @@ class ProductRepository:
         - `category_id`: Lọc theo danh mục.
         - `min_price`, `max_price`: Lọc theo khoảng giá bán.
         - `status`: Lọc theo trạng thái (`ACTIVE`, `INACTIVE`, `OUT_OF_SEASON`).
+        - `on_sale`: Lọc sản phẩm đang trong khung giờ giảm giá.
         """
         filters = []
         if q and q.strip():
@@ -97,6 +100,28 @@ class ProductRepository:
             filters.append(Product.price <= max_price)
         if status and status.strip():
             filters.append(Product.status == status.strip().upper())
+        if on_sale is True:
+            now = datetime.now(timezone.utc)
+            filters.append(
+                and_(
+                    Product.sale_price.is_not(None),
+                    Product.sale_starts_at.is_not(None),
+                    Product.sale_ends_at.is_not(None),
+                    Product.sale_starts_at <= now,
+                    Product.sale_ends_at > now,
+                )
+            )
+        elif on_sale is False:
+            now = datetime.now(timezone.utc)
+            filters.append(
+                or_(
+                    Product.sale_price.is_(None),
+                    Product.sale_starts_at.is_(None),
+                    Product.sale_ends_at.is_(None),
+                    Product.sale_starts_at > now,
+                    Product.sale_ends_at <= now,
+                )
+            )
 
         count_stmt = select(func.count()).select_from(Product)
         if filters:

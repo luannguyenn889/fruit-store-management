@@ -154,14 +154,14 @@
             <article class="cart-drawer-line">
               <div class="drawer-product-info">
                 <strong>{{ line.product.name }}</strong>
-                <span>{{ formatVnd(line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
+                <span>{{ formatVnd(line.product.effective_price || line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
               </div>
               <div class="drawer-quantity-controls">
                 <button type="button" [attr.aria-label]="'Giảm ' + line.product.name" (click)="adjustCartQuantity(line.product.id, -1)">−</button>
                 <span>{{ formatQty(line.quantity) }} {{ formatUnitLabel(line.product.unit) }}</span>
                 <button type="button" [attr.aria-label]="'Tăng ' + line.product.name" (click)="adjustCartQuantity(line.product.id, 1)">+</button>
               </div>
-              <strong class="drawer-line-total">{{ formatVnd(lineTotal(line.product.price, line.quantity)) }}</strong>
+              <strong class="drawer-line-total">{{ formatVnd(lineTotal(line.product.effective_price || line.product.price, line.quantity)) }}</strong>
             </article>
           }
         </div>
@@ -261,8 +261,14 @@
 
             <div class="card-footer">
               <div class="price-block">
-                <span class="price-value">{{ formatVnd(p.price) }}</span>
-                <span class="price-unit">/ {{ formatUnitLabel(p.unit) }}</span>
+                @if (p.is_on_sale && p.effective_price) {
+                  <span class="price-value" style="color:#b91c1c;">{{ formatVnd(p.effective_price) }}</span>
+                  <span class="price-unit">/ {{ formatUnitLabel(p.unit) }}</span>
+                  <span style="text-decoration:line-through;font-size:12px;color:#64748b;margin-left:6px;">{{ formatVnd(p.price) }}</span>
+                } @else {
+                  <span class="price-value">{{ formatVnd(p.price) }}</span>
+                  <span class="price-unit">/ {{ formatUnitLabel(p.unit) }}</span>
+                }
               </div>
               <div class="card-actions">
                 <button
@@ -340,7 +346,7 @@
           @if (countdownExpired()) {
             <div class="checkout-notice expired-notice" role="status">
               <span class="notice-dot expired" aria-hidden="true"></span>
-              <span>Đã hết thời gian chờ thanh toán. Hệ thống đang cập nhật trạng thái đơn.</span>
+              <span>Đã hết 15 phút thanh toán — đang chờ xác nhận giao dịch từ ngân hàng (tối đa 3 phút)…</span>
             </div>
           } @else {
             <div class="checkout-notice" [class.urgent-notice]="isCountdownUrgent()">
@@ -366,8 +372,8 @@
           }
 
           @if (activePayment(); as payment) {
-            <div class="payment-layout" [class.no-qr]="!payment.qr_url">
-              @if (payment.qr_url) {
+            <div class="payment-layout" [class.no-qr]="!payment.qr_url || countdownExpired()">
+              @if (payment.qr_url && !countdownExpired()) {
                 <div class="payment-qr-card">
                   <div class="payment-qr-frame">
                     <img [src]="payment.qr_url" alt="Mã QR thanh toán VietQR cho đơn hàng {{ order.order_code }}" class="payment-qr" />
@@ -581,6 +587,11 @@
               }
             </div>
             <div class="payment-actions-row">
+              @if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
+                <button type="button" class="btn-add-to-cart" (click)="reorderFromOrder(order.id)">
+                  Đặt lại đơn này
+                </button>
+              }
               <button type="button" class="refresh-order-button" (click)="startNewOrder()">
                 Tiếp tục mua sắm
               </button>
@@ -623,7 +634,7 @@
                   }
                   <div class="cart-product">
                     <strong>{{ line.product.name }}</strong>
-                    <span>{{ formatVnd(line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
+                    <span>{{ formatVnd(line.product.effective_price || line.product.price) }} / {{ formatUnitLabel(line.product.unit) }}</span>
                   </div>
                 </div>
                 <label class="quantity-field">
@@ -657,7 +668,7 @@
                   }
                 </label>
                 <strong class="line-total">
-                  {{ formatVnd(lineTotal(line.product.price, line.quantity)) }}
+                  {{ formatVnd(lineTotal(line.product.effective_price || line.product.price, line.quantity)) }}
                 </strong>
                 <button
                   type="button"

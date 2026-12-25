@@ -70,3 +70,38 @@ async def test_tool_executor_routes_get_active_promotions_for_guest() -> None:
     result = await executor.execute("get_active_promotions", {"channel": "ONLINE"})
     assert result["total"] == 0
     assert result["promotions"] == []
+
+
+@pytest.mark.asyncio
+async def test_promotion_tools_includes_sale_products_and_handles_catalog_error() -> None:
+    class _MultiHttp:
+        def __init__(self, fail_catalog: bool = False) -> None:
+            self.fail_catalog = fail_catalog
+
+        async def get(self, service: str, _url: str, _params: dict[str, Any] | None = None) -> Any:
+            if service == "CATALOG":
+                if self.fail_catalog:
+                    raise RuntimeError("catalog down")
+                return {
+                    "items": [
+                        {
+                            "name": "Xoài cát Hòa Lộc",
+                            "sku": "XOAI-01",
+                            "unit": "kg",
+                            "price": "100000.00",
+                            "effective_price": "70000.00",
+                            "sale_type": "EXPIRY_MARKDOWN",
+                            "sale_ends_at": "2026-12-26T23:59:59+07:00",
+                        }
+                    ]
+                }
+            return []
+
+    ok = await PromotionTools(_MultiHttp(fail_catalog=False)).get_active_promotions()
+    assert len(ok["sale_products"]) == 1
+    assert ok["sale_products"][0]["discount_percent"] == 30
+    assert ok["sale_products"][0]["sale_type"] == "EXPIRY_MARKDOWN"
+
+    fallback = await PromotionTools(_MultiHttp(fail_catalog=True)).get_active_promotions()
+    assert fallback["sale_products"] == []
+    assert fallback["promotions"] == []

@@ -26,7 +26,9 @@ from app.schemas.payment import (
     PaymentEventResponse,
     PaymentListResponse,
     PaymentResponse,
+    RefundCompleteRequest,
     RefundCreateRequest,
+    RefundListResponse,
     RefundResponse,
     SePayWebhookPayload,
 )
@@ -205,6 +207,44 @@ async def list_payments(
         to_date=to_date,
         page=page,
         limit=limit,
+    )
+
+
+@router.get(
+    "/refunds",
+    response_model=RefundListResponse,
+    summary="Danh sách yêu cầu hoàn tiền (mặc định phục vụ đối soát, MANAGER/ADMIN)",
+)
+async def list_refunds(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    _actor: Actor = Depends(require_roles("MANAGER", "ADMIN")),
+    session: AsyncSession = Depends(get_db),
+) -> RefundListResponse:
+    service = PaymentService(session)
+    return await service.list_refunds(status=status_filter, page=page, limit=limit)
+
+
+@router.post(
+    "/refunds/{refund_id}/complete",
+    response_model=RefundResponse,
+    summary="Xác nhận đã hoàn tiền chuyển khoản cho yêu cầu PENDING (MANAGER/ADMIN)",
+)
+async def complete_pending_refund(
+    request: Request,
+    refund_id: UUID,
+    payload: Optional[RefundCompleteRequest] = Body(default=None),
+    actor: Actor = Depends(require_roles("MANAGER", "ADMIN")),
+    session: AsyncSession = Depends(get_db),
+    order_client: OrderServiceClient = Depends(get_order_client),
+) -> RefundResponse:
+    service = PaymentService(session, order_client=order_client)
+    return await service.complete_pending_refund(
+        refund_id,
+        payload,
+        actor=actor,
+        request_id=_get_request_id(request),
     )
 
 

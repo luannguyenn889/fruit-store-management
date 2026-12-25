@@ -409,11 +409,21 @@
               <span>{{ order.created_at | date: 'dd/MM/yyyy HH:mm' }}</span>
             </div>
             <span class="customer-order-status">{{ formatStatusLabel(order.status) }}</span>
+            @if (order.late_payment?.resolution === 'REFUND_REQUIRED') {
+              <span class="customer-order-status" style="background:#fef3c7;color:#92400e;">Đang hoàn tiền</span>
+            } @else if (order.late_payment?.resolution === 'RESTORED') {
+              <span class="customer-order-status" style="background:#dcfce7;color:#166534;">Đã khôi phục</span>
+            }
             <strong class="customer-order-total">{{ formatVnd(order.total_amount) }}</strong>
             <div class="customer-order-actions">
               <button type="button" class="refresh-orders-btn" (click)="viewOrderDetails(order)">
                 Chi tiết
               </button>
+              @if (order.status === 'EXPIRED' || order.status === 'CANCELLED') {
+                <a class="refresh-orders-btn" [routerLink]="['/shop']" [queryParams]="{ reorder: order.id }">
+                  Đặt lại đơn này
+                </a>
+              }
               @if (order.status === 'PENDING_PAYMENT') {
                 <button type="button" class="cancel-order-btn" (click)="openCancelOrder(order)">
                   Hủy đơn

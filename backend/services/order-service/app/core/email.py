@@ -193,3 +193,120 @@ def send_payment_receipt_email(payload: Dict[str, Any]) -> bool:
 
     logger.info("Đã gửi email hóa đơn đơn %s tới %s.", order_code, to_email)
     return True
+
+
+def _send_simple_html_email(
+    *, to_email: str, subject: str, plain_body: str, html_body: str
+) -> bool:
+    """Helper gửi email đơn giản qua Gmail SMTP (STARTTLS)."""
+    if not to_email:
+        return False
+    if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
+        logger.warning(
+            "Chưa cấu hình SMTP_USER/SMTP_PASSWORD trên Order Service. Bỏ qua gửi email tới %s.",
+            to_email,
+        )
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = f"{settings.SMTP_FROM_NAME} <{settings.SMTP_USER}>"
+    msg["To"] = to_email
+    msg.set_content(plain_body)
+    msg.add_alternative(html_body, subtype="html")
+
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+        server.send_message(msg)
+    return True
+
+
+def send_notification_email(event_type: str, payload: Dict[str, Any]) -> bool:
+    """Điều phối gửi email theo loại sự kiện outbox."""
+    if event_type == "PAYMENT_SUCCEEDED":
+        return send_payment_receipt_email(payload)
+
+    order_code = str(payload.get("order_code") or "")
+    amount_text = _fmt_vnd(payload.get("amount") or payload.get("total_amount"))
+    customer_name = str(payload.get("customer_name") or "Quý khách")
+
+    if event_type == "LATE_PAYMENT_RESTORED":
+        to_email = str(payload.get("customer_email") or "").strip()
+        subject = f"[Fresh Orchard] Đã khôi phục đơn hàng {order_code}"
+        plain = (
+            f"Xin chào {customer_name},\n\n"
+            f"Chúng tôi đã nhận được khoản thanh toán {amount_text} cho đơn {order_code} "
+            f"(đến sau thời gian giữ đơn). Hệ thống đã giữ lại hàng và khôi phục đơn sang trạng thái ĐÃ THANH TOÁN.\n\n"
+            f"Trân trọng,\nFresh Orchard FruitStore"
+        )
+        html = f"""
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #E2E8F0;border-radius:12px;color:#0F172A;">
+          <h2 style="color:#15803D;margin-top:0;">Fresh Orchard FruitStore</h2>
+          <p>Xin chào <strong>{escape(customer_name)}</strong>,</p>
+          <p>Chúng tôi đã nhận được khoản thanh toán <strong>{escape(amount_text)}</strong> cho đơn hàng <strong>{escape(order_code)}</strong>.</p>
+          <p>Mặc dù giao dịch về sau thời gian đếm ngược, kho vẫn còn đủ hàng nên hệ thống đã <strong>khôi phục đơn hàng sang trạng thái Đã thanh toán</strong> và giữ nguyên ưu đãi của bạn.</p>
+          <hr style="border:none;border-top:1px solid #E2E8F0;margin:20px 0;" />
+          <p style="font-size:12px;color:#64748B;margin-bottom:0;">Email tự động từ Fresh Orchard FruitStore.</p>
+        </div>
+        """
+        return _send_simple_html_email(
+            to_email=to_email, subject=subject, plain_body=plain, html_body=html
+        )
+
+    if event_type == "LATE_PAYMENT_REFUND":
+        to_email = str(payload.get("customer_email") or "").strip()
+        reason = str(payload.get("reason") or "Đơn hàng đã hết hạn hoặc hết tồn kho.")
+        subject = f"[Fresh Orchard] Thông báo hoàn tiền đơn hàng {order_code}"
+        plain = (
+            f"Xin chào {customer_name},\n\n"
+            f"Chúng tôi đã ghi nhận khoản thanh toán {amount_text} cho đơn {order_code}, "
+            f"nhưng không thể khôi phục đơn ({reason}).\n"
+            f"Bộ phận quản lý sẽ liên hệ và hoàn trả {amount_text} trong vòng 24 giờ làm việc.\n\n"
+            f"Trân trọng,\nFresh Orchard FruitStore"
+        )
+        html = f"""
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #E2E8F0;border-radius:12px;color:#0F172A;">
+          <h2 style="color:#B45309;margin-top:0;">Thông báo hoàn tiền đơn hàng</h2>
+          <p>Xin chào <strong>{escape(customer_name)}</strong>,</p>
+          <p>Chúng tôi đã ghi nhận khoản thanh toán <strong>{escape(amount_text)}</strong> cho đơn hàng <strong>{escape(order_code)}</strong>.</p>
+          <p>Tuy nhiên, đơn hàng không thể khôi phục vì: <em>{escape(reason)}</em>.</p>
+          <p>Chúng tôi đã tạo yêu cầu <strong>hoàn tiền {escape(amount_text)}</strong> và sẽ hoàn trả cho bạn trong vòng <strong>24 giờ làm việc</strong>.</p>
+          <hr style="border:none;border-top:1px solid #E2E8F0;margin:20px 0;" />
+          <p style="font-size:12px;color:#64748B;margin-bottom:0;">Email tự động từ Fresh Orchard FruitStore.</p>
+        </div>
+        """
+        return _send_simple_html_email(
+            to_email=to_email, subject=subject, plain_body=plain, html_body=html
+        )
+
+    if event_type == "MANAGER_LATE_PAYMENT":
+        to_email = str(payload.get("recipient_email") or "").strip()
+        case_id = str(payload.get("case_id") or "")
+        reason = str(payload.get("reason") or "")
+        payment_id = str(payload.get("payment_id") or "")
+        subject = f"[CẢNH BÁO ĐỐI SOÁT] Thanh toán đến muộn cần hoàn tiền - {order_code}"
+        plain = (
+            f"Cảnh báo quản lý:\n\n"
+            f"Đơn hàng {order_code} nhận thanh toán đến muộn {amount_text} (payment_id={payment_id}, case_id={case_id}).\n"
+            f"Lý do cần hoàn tiền: {reason}\n\n"
+            f"Vui lòng vào trang Quản trị Thanh toán -> tab 'Đối soát & Hoàn tiền' để kiểm tra và xác nhận hoàn tiền."
+        )
+        html = f"""
+        <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #FECACA;border-radius:12px;color:#0F172A;background:#FEF2F2;">
+          <h2 style="color:#B91C1C;margin-top:0;">Cảnh báo đối soát: Cần hoàn tiền</h2>
+          <p><strong>Mã đơn:</strong> {escape(order_code)}</p>
+          <p><strong>Số tiền đã nhận:</strong> {escape(amount_text)}</p>
+          <p><strong>Payment ID:</strong> {escape(payment_id)}</p>
+          <p><strong>Case ID:</strong> {escape(case_id)}</p>
+          <p><strong>Lý do:</strong> {escape(reason)}</p>
+          <p>Vui lòng mở mục <strong>Thanh toán → Đối soát &amp; Hoàn tiền</strong> để xử lý hoàn tiền cho khách.</p>
+        </div>
+        """
+        return _send_simple_html_email(
+            to_email=to_email, subject=subject, plain_body=plain, html_body=html
+        )
+
+    return False

@@ -19,7 +19,7 @@ from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 import hashlib
 import logging
 from math import ceil
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -823,6 +823,74 @@ class LoyaltyService:
             customer, now, allow_downgrade_if_expired=False
         )
         return earned_points
+
+    async def reapply_redeemed_points_in_tx(
+        self,
+        *,
+        order: Order,
+        actor_id: Optional[UUID],
+        now: datetime,
+    ) -> Dict[str, Any]:
+        """
+        Trừ lại điểm đã quy đổi khi khôi phục đơn EXPIRED do thanh toán đến muộn.
+        - Trừ tối đa bằng số dư hiện có của khách (`min(points_redeemed, loyalty_points)`).
+        - Nếu thiếu, ghi nhận `points_shortfall` vào hồ sơ đối soát để Manager xem xét.
+        - Idempotent qua `idempotency_key = f"late_redeem:{order.id}"`.
+        """
+        if not order.customer_id or order.points_redeemed <= 0:
+            return {"requested": 0, "deducted": 0, "points_shortfall": 0}
+
+        idem_key = f"late_redeem:{order.id}"
+        existing = await self.repo.get_ledger_by_idempotency_key(idem_key)
+        if existing is not None:
+            deducted = abs(int(existing.points_delta))
+            return {
+                "requested": order.points_redeemed,
+                "deducted": deducted,
+                "points_shortfall": max(0, order.points_redeemed - deducted),
+                "already_applied": True,
+            }
+
+        customer = await self.repo.get_customer(order.customer_id, for_update=True)
+        if not customer:
+            return {
+                "requested": order.points_redeemed,
+                "deducted": 0,
+                "points_shortfall": order.points_redeemed,
+            }
+
+        deduct = min(int(order.points_redeemed), int(customer.loyalty_points))
+        shortfall = int(order.points_redeemed) - deduct
+        if deduct > 0:
+            await self._consume_fifo_remaining_points(customer.id, deduct)
+            customer.loyalty_points -= deduct
+            customer.updated_at = now
+            note = (
+                f"Trừ lại {deduct}/{order.points_redeemed} điểm khi khôi phục đơn "
+                f"{order.order_code} do thanh toán đến muộn"
+            )
+            if shortfall > 0:
+                note += f" (thiếu {shortfall} điểm)"
+            self.repo.add_ledger_entry(
+                LoyaltyPointLedger(
+                    customer_id=customer.id,
+                    order_id=order.id,
+                    entry_type="REDEEM",
+                    points_delta=-deduct,
+                    remaining_points=None,
+                    balance_after=customer.loyalty_points,
+                    idempotency_key=idem_key,
+                    expires_at=None,
+                    note=note,
+                    created_by_user_id=actor_id,
+                    created_at=now,
+                )
+            )
+        return {
+            "requested": int(order.points_redeemed),
+            "deducted": deduct,
+            "points_shortfall": shortfall,
+        }
 
     async def clawback_points_on_refund_in_tx(
         self,

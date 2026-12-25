@@ -16,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.reporting import (
     DailySalesSummary,
+    InboundSummary,
     InventorySnapshot,
+    ProductDim,
     ProductSalesSummary,
     SyncCheckpoint,
     WastageSummary,
@@ -144,3 +146,37 @@ class SyncRepository:
         stmt = select(SyncCheckpoint).order_by(SyncCheckpoint.source_service.asc())
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def upsert_product_dims(self, rows: List[Dict[str, Any]]) -> None:
+        await self._upsert_rows(
+            ProductDim,
+            rows,
+            conflict_cols=["product_id"],
+            update_cols=[
+                "category_id",
+                "sku",
+                "name",
+                "unit",
+                "status",
+                "price",
+                "effective_price",
+                "is_on_sale",
+                "sale_type",
+                "shelf_life_days",
+                "last_supplier_id",
+                "last_unit_cost",
+                "updated_at",
+            ],
+        )
+
+    async def upsert_inbound_summary(self, rows: List[Dict[str, Any]]) -> None:
+        await self._upsert_rows(
+            InboundSummary,
+            rows,
+            conflict_cols=["report_date", "product_id"],
+            update_cols=[
+                "supplier_id",
+                "received_quantity",
+                "updated_at",
+            ],
+        )

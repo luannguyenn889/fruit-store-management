@@ -31,7 +31,10 @@ class InventorySettings(BaseSettings):
 
     # Tham số nghiệp vụ mặc định theo SRS (FR-C06, BR-06)
     NEAR_EXPIRY_DAYS: int = 3
-    RESERVATION_TTL_MINUTES: int = 15
+    RESERVATION_TTL_MINUTES: int = 20
+    RESERVATION_SWEEP_ENABLED: bool = True
+    RESERVATION_SWEEP_INTERVAL_SECONDS: int = 60
+    RESERVATION_SWEEP_BATCH: int = 100
 
     model_config = SettingsConfigDict(
         env_file=".env",

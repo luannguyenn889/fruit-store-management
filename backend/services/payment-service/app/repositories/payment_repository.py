@@ -130,6 +130,44 @@ class PaymentRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_refund_by_id(
+        self, refund_id: UUID, for_update: bool = False
+    ) -> Optional[Refund]:
+        stmt = (
+            select(Refund)
+            .options(selectinload(Refund.payment))
+            .where(Refund.id == refund_id)
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def list_refunds(
+        self,
+        *,
+        status: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> Tuple[List[Tuple[Refund, Payment]], int]:
+        filters = []
+        if status:
+            filters.append(Refund.status == status.upper().strip())
+
+        count_stmt = select(func.count(Refund.id)).where(*filters)
+        total = int((await self.session.execute(count_stmt)).scalar_one())
+
+        stmt = (
+            select(Refund, Payment)
+            .join(Payment, Payment.id == Refund.payment_id)
+            .where(*filters)
+            .order_by(Refund.created_at.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
+        rows = [(r, p) for r, p in (await self.session.execute(stmt)).all()]
+        return rows, total
+
     async def get_total_refunded_amount(self, payment_id: UUID) -> Decimal:
         stmt = select(func.coalesce(func.sum(Refund.amount), 0)).where(
             Refund.payment_id == payment_id,

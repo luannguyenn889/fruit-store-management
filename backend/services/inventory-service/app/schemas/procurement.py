@@ -50,6 +50,18 @@ class SupplierCreate(BaseModel):
         default=True,
         description="Trạng thái đang hợp tác hay tạm ngừng.",
     )
+    lead_time_days: int = Field(
+        default=1,
+        ge=0,
+        le=60,
+        description="Số ngày giao hàng từ khi đặt PO đến khi về kho.",
+    )
+    order_cycle_days: int = Field(
+        default=2,
+        ge=1,
+        le=60,
+        description="Chu kỳ đặt hàng chuẩn (ngày).",
+    )
 
     @field_validator("code")
     @classmethod
@@ -111,6 +123,18 @@ class SupplierUpdate(BaseModel):
         default=None,
         description="Bật/tắt trạng thái hoạt động của nhà cung cấp.",
     )
+    lead_time_days: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=60,
+        description="Số ngày giao hàng mới.",
+    )
+    order_cycle_days: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=60,
+        description="Chu kỳ đặt hàng mới (ngày).",
+    )
 
     @field_validator("code")
     @classmethod
@@ -155,6 +179,8 @@ class SupplierResponse(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     is_active: bool
+    lead_time_days: int = 1
+    order_cycle_days: int = 2
     created_at: datetime
     updated_at: datetime
 

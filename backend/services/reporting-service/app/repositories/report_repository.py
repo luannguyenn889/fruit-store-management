@@ -17,7 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.reporting import (
     DailySalesSummary,
+    InboundSummary,
     InventorySnapshot,
+    ProductDim,
     ProductSalesSummary,
     SyncCheckpoint,
     WastageSummary,
@@ -102,5 +104,26 @@ class ReportRepository:
     async def list_sync_checkpoints(self) -> List[SyncCheckpoint]:
         """Lấy danh sách trạng thái đồng bộ của các dịch vụ nguồn."""
         stmt = select(SyncCheckpoint).order_by(SyncCheckpoint.source_service.asc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_product_dims(self) -> List[ProductDim]:
+        stmt = select(ProductDim).order_by(ProductDim.name.asc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_inbound(
+        self, from_date: date, to_date: date
+    ) -> List[InboundSummary]:
+        stmt = (
+            select(InboundSummary)
+            .where(
+                and_(
+                    InboundSummary.report_date >= from_date,
+                    InboundSummary.report_date <= to_date,
+                )
+            )
+            .order_by(InboundSummary.report_date.asc())
+        )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())

@@ -126,6 +126,15 @@ class PaymentEventResponse(BaseModel):
     created_at: datetime
 
 
+class RefundCompleteRequest(BaseModel):
+    """Payload xác nhận đã hoàn tiền chuyển khoản cho giao dịch PENDING."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bank_reference: Optional[str] = Field(default=None, max_length=150)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
 class RefundResponse(BaseModel):
     """DTO bản ghi hoàn tiền."""
 
@@ -140,6 +149,25 @@ class RefundResponse(BaseModel):
     requested_by_user_id: Optional[UUID] = None
     refunded_at: Optional[datetime] = None
     created_at: datetime
+
+
+class RefundAdminItemResponse(RefundResponse):
+    """DTO hoàn tiền mở rộng kèm thông tin đơn hàng phục vụ màn quản trị."""
+
+    order_id: UUID
+    order_code: str
+    payment_method: str
+    payment_status: str
+
+
+class RefundListResponse(BaseModel):
+    """DTO phân trang danh sách yêu cầu hoàn tiền."""
+
+    items: List[RefundAdminItemResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
 
 
 class PaymentSummaryResponse(BaseModel):

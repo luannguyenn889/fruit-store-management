@@ -71,6 +71,7 @@ class ReservationItemCreate(BaseModel):
 class ReservationCreateRequest(BaseModel):
     order_id: UUID
     idempotency_key: Optional[str] = Field(default=None, max_length=100)
+    ttl_minutes: Optional[int] = Field(default=None, ge=5, le=60)
     items: List[ReservationItemCreate] = Field(..., min_length=1)
 
 

@@ -44,6 +44,10 @@ from app.schemas.order import (
     OrderListResponse,
     OrderStatusHistoryResponse,
     OrderStatusUpdateRequest,
+    ReconciliationCaseListResponse,
+    ReconciliationCaseResponse,
+    ReconciliationResolveRequest,
+    ReorderPreviewResponse,
 )
 from app.services.order_event_bus import order_event_bus
 from app.services.order_limit_service import OrderLimitService
@@ -368,6 +372,62 @@ async def stream_order_events(
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.get(
+    "/reconciliation-cases",
+    response_model=ReconciliationCaseListResponse,
+    summary="Danh sách hồ sơ đối soát thanh toán đến muộn (MANAGER/ADMIN)",
+)
+async def list_reconciliation_cases(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    resolution: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    _actor: Actor = Depends(require_order_admin_ops),
+    session: AsyncSession = Depends(get_db),
+) -> ReconciliationCaseListResponse:
+    """Tra cứu các case đối soát thanh toán đến muộn (mặc định lọc OPEN ở UI)."""
+    service = OrderService(session)
+    return await service.list_reconciliation_cases(
+        status=status_filter, resolution=resolution, page=page, limit=limit
+    )
+
+
+@router.post(
+    "/reconciliation-cases/{case_id}/resolve",
+    response_model=ReconciliationCaseResponse,
+    summary="Đánh dấu đã xử lý thủ công hồ sơ đối soát (MANAGER/ADMIN)",
+)
+async def resolve_reconciliation_case(
+    case_id: UUID,
+    payload: ReconciliationResolveRequest,
+    actor: Actor = Depends(require_order_admin_ops),
+    session: AsyncSession = Depends(get_db),
+) -> ReconciliationCaseResponse:
+    service = OrderService(session)
+    return await service.resolve_reconciliation_case(
+        case_id=case_id, payload=payload, actor=actor
+    )
+
+
+@router.get(
+    "/{order_id}/reorder-preview",
+    response_model=ReorderPreviewResponse,
+    summary="Xem trước tồn kho và giá hiện tại để đặt lại đơn hàng cũ",
+)
+async def reorder_preview(
+    order_id: UUID,
+    request: Request,
+    actor: Actor = Depends(require_order_read_or_create),
+    session: AsyncSession = Depends(get_db),
+) -> ReorderPreviewResponse:
+    service = OrderService(session)
+    return await service.get_reorder_preview(
+        order_id=order_id,
+        actor=actor,
+        request_id=_extract_request_id(request),
     )
 
 

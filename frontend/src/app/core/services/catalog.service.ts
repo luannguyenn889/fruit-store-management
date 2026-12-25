@@ -50,6 +50,13 @@ export interface Product {
   slug: string;
   unit: ProductUnit;
   price: string; // Decimal chuỗi chính xác từ Backend, ví dụ "65000.00"
+  sale_price?: string | null;
+  sale_starts_at?: string | null;
+  sale_ends_at?: string | null;
+  sale_type?: 'EXPIRY_MARKDOWN' | 'FLASH_SALE' | 'MANUAL' | null;
+  sale_reason?: string | null;
+  effective_price?: string;
+  is_on_sale?: boolean;
   origin?: string | null;
   default_shelf_life_days: number;
   storage_condition: StorageCondition;
@@ -58,6 +65,15 @@ export interface Product {
   images?: ProductImage[];
   created_at: string;
   updated_at: string;
+}
+
+export interface ProductSalePayload {
+  sale_price?: string;
+  discount_percent?: string;
+  starts_at?: string;
+  ends_at: string;
+  sale_type: 'EXPIRY_MARKDOWN' | 'FLASH_SALE' | 'MANUAL';
+  reason?: string;
 }
 
 export interface PaginatedProducts {
@@ -116,6 +132,7 @@ export interface ProductFilterParams {
   max_price?: number;
   sort_by?: 'price_asc' | 'price_desc';
   status?: string;
+  on_sale?: boolean;
 }
 
 @Injectable({
@@ -169,6 +186,9 @@ export class CatalogService {
     if (filters.status) {
       params = params.set('status', filters.status);
     }
+    if (filters.on_sale !== undefined) {
+      params = params.set('on_sale', String(filters.on_sale));
+    }
 
     return this.http.get<PaginatedProducts>(`${this.apiUrl}/products`, { params });
   }
@@ -217,6 +237,23 @@ export class CatalogService {
   getPriceHistory(productId: string): Observable<PriceHistoryRecord[]> {
     return this.http.get<PriceHistoryRecord[]>(
       `${this.apiUrl}/products/${productId}/price-history`
+    );
+  }
+
+  /** Thiết lập giá khuyến mãi có thời hạn (Chỉ MANAGER / ADMIN) */
+  setProductSale(productId: string, payload: ProductSalePayload): Observable<Product> {
+    return this.http.post<Product>(
+      `${this.apiUrl}/products/${productId}/sale`,
+      payload,
+      { headers: this.authService.getAuthHeaders() }
+    );
+  }
+
+  /** Kết thúc sớm khuyến mãi trên sản phẩm (Chỉ MANAGER / ADMIN) */
+  clearProductSale(productId: string): Observable<Product> {
+    return this.http.delete<Product>(
+      `${this.apiUrl}/products/${productId}/sale`,
+      { headers: this.authService.getAuthHeaders() }
     );
   }
 

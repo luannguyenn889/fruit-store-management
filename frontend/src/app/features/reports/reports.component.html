@@ -394,6 +394,214 @@
       </section>
     }
 
+    @if (activeTab() === 'restock') {
+      <section class="report-section" id="report-panel-restock" role="tabpanel" tabindex="0" aria-labelledby="report-tab-restock" aria-label="Gợi ý nhập hàng và kích cầu">
+        <div class="reports-heading">
+          <div>
+            <h2 class="section-title">Gợi ý nhập hàng &amp; Kích cầu</h2>
+            <p class="page-subtitle">Tính theo ADS có trọng số, DOC, tỷ lệ hao hụt và trần chống hỏng 70% hạn dùng.</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select class="range-chip" [ngModel]="restockLookbackDays()" (ngModelChange)="restockLookbackDays.set(+$event); loadRestockSuggestions()" aria-label="Số ngày quan sát">
+              <option [value]="7">7 ngày</option>
+              <option [value]="14">14 ngày</option>
+              <option [value]="30">30 ngày</option>
+            </select>
+            <select class="range-chip" [ngModel]="restockSafetyDays()" (ngModelChange)="restockSafetyDays.set(+$event); loadRestockSuggestions()" aria-label="Ngày tồn an toàn">
+              <option [value]="0">An toàn 0 ngày</option>
+              <option [value]="1">An toàn 1 ngày</option>
+              <option [value]="2">An toàn 2 ngày</option>
+              <option [value]="3">An toàn 3 ngày</option>
+            </select>
+            <select class="range-chip" [ngModel]="restockFilter()" (ngModelChange)="restockFilter.set($event); loadRestockSuggestions()" aria-label="Lọc phân loại">
+              <option value="">Tất cả nhóm</option>
+              <option value="FAST">Cần nhập thêm (FAST)</option>
+              <option value="SLOW">Bán chậm / Hao hụt (SLOW)</option>
+              <option value="MARKDOWN">Cần giảm giá cận date</option>
+              <option value="NORMAL">Ổn định (NORMAL)</option>
+            </select>
+            @if (canViewRevenue()) {
+              <button
+                type="button"
+                class="primary-button"
+                [disabled]="selectedRestockCount() === 0 || isCreatingDraftPO()"
+                (click)="createDraftPOsFromSelected()"
+              >
+                {{ isCreatingDraftPO() ? 'Đang tạo PO...' : 'Tạo Draft PO (' + selectedRestockCount() + ')' }}
+              </button>
+            }
+          </div>
+        </div>
+
+        @if (isLoadingRestock()) {
+          <app-skeleton-loader variant="table" [rows]="6" [columns]="8"></app-skeleton-loader>
+        } @else if (restockError()) {
+          <div class="state-card error-state" role="alert">
+            <p>{{ restockError() }}</p>
+            <button type="button" class="refresh-button" (click)="loadRestockSuggestions()">Thử lại</button>
+          </div>
+        } @else if (restockData(); as rdata) {
+          @if (rdata.warnings.length > 0) {
+            <div class="state-card" style="background:#fef3c7;color:#92400e;margin-bottom:12px;">
+              @for (w of rdata.warnings; track w) {
+                <p style="margin:2px 0;font-size:13px;">{{ w }}</p>
+              }
+            </div>
+          }
+          <div class="metric-grid" style="margin-bottom:16px;">
+            <article class="metric-card">
+              <span>Bán tốt / Cần nhập (FAST)</span>
+              <strong>{{ rdata.summary.fast_count }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Bán chậm / Hao hụt (SLOW)</span>
+              <strong>{{ rdata.summary.slow_count }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Đề xuất giảm giá cận date</span>
+              <strong>{{ rdata.summary.markdown_candidates }}</strong>
+            </article>
+            <article class="metric-card">
+              <span>Tổng SP gợi ý đặt thêm</span>
+              <strong>{{ rdata.summary.reorder_candidates }}</strong>
+            </article>
+          </div>
+
+          @if (rdata.items.length === 0) {
+            <p class="empty-note">Chưa có dữ liệu gợi ý nhập hàng. Hãy chạy đồng bộ dữ liệu báo cáo trước.</p>
+          } @else {
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Chọn</th>
+                    <th>Sản phẩm</th>
+                    <th>ADS/ngày</th>
+                    <th>Tồn khả dụng</th>
+                    <th>Đang về</th>
+                    <th>DOC</th>
+                    <th>Hao hụt</th>
+                    <th>Phân loại</th>
+                    <th>SL gợi ý</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (item of rdata.items; track item.product_id) {
+                    <tr>
+                      <td>
+                        <input
+                          type="checkbox"
+                          [checked]="selectedRestockIds().has(item.product_id)"
+                          [disabled]="!canViewRevenue() || toNumber(item.suggested_qty) <= 0"
+                          (change)="toggleRestockSelect(item.product_id)"
+                        />
+                      </td>
+                      <td>
+                        <strong>{{ item.name }}</strong>
+                        <div style="font-size:12px;color:#64748b;">
+                          {{ item.sku }} · HSD {{ item.shelf_life_days }}d
+                          @if (item.supplier_name) { · {{ item.supplier_name }} }
+                          @if (item.is_on_sale) {
+                            <span style="background:#fee2e2;color:#b91c1c;padding:1px 6px;border-radius:999px;font-size:11px;margin-left:4px;">Đang giảm giá</span>
+                          }
+                        </div>
+                      </td>
+                      <td>{{ formatQuantity(item.ads) }} {{ item.unit }}</td>
+                      <td>
+                        {{ formatQuantity(item.available_qty) }} {{ item.unit }}
+                        @if (toNumber(item.expiring_soon_qty) > 0) {
+                          <div style="font-size:11px;color:#b45309;">Cận date: {{ formatQuantity(item.expiring_soon_qty) }}</div>
+                        }
+                      </td>
+                      <td>{{ formatQuantity(item.incoming_po_qty) }} {{ item.unit }}</td>
+                      <td>{{ item.doc_days ? item.doc_days + ' ngày' : '∞' }}</td>
+                      <td>{{ (toNumber(item.wastage_rate) * 100).toFixed(1) }}%</td>
+                      <td>
+                        <span
+                          class="range-chip"
+                          [style.background]="item.classification === 'FAST' ? '#dcfce7' : item.classification === 'SLOW' ? '#fee2e2' : '#f1f5f9'"
+                          [style.color]="item.classification === 'FAST' ? '#166534' : item.classification === 'SLOW' ? '#991b1b' : '#334155'"
+                        >
+                          {{ classificationLabel(item.classification) }}
+                        </span>
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          style="width:82px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;"
+                          [ngModel]="getEditedQty(item.product_id, item.suggested_qty)"
+                          (ngModelChange)="updateEditedQty(item.product_id, $event)"
+                        />
+                        <div style="font-size:11px;color:#64748b;">Trần: {{ formatQuantity(item.spoil_cap_qty) }}</div>
+                      </td>
+                      <td>
+                        <div style="display:flex;flex-wrap:wrap;gap:4px;">
+                          @for (act of item.actions; track act.type) {
+                            @if (canViewRevenue() && (act.type === 'EXPIRY_MARKDOWN' || act.type === 'FLASH_SALE')) {
+                              <button type="button" class="range-chip" (click)="openSaleModal(item, act)">
+                                {{ act.label }}
+                              </button>
+                            } @else if (act.type === 'MARK_OUT_OF_SEASON') {
+                              <a routerLink="/catalog" class="range-chip">{{ act.label }}</a>
+                            } @else if (act.type === 'REVIEW_SUPPLIER') {
+                              <a routerLink="/procurement" class="range-chip">{{ act.label }}</a>
+                            } @else {
+                              <span class="range-chip" [title]="act.message">{{ act.label }}</span>
+                            }
+                          }
+                          @if (canViewRevenue() && item.is_on_sale) {
+                            <button type="button" class="range-chip" style="background:#fee2e2;color:#991b1b;" (click)="endProductSale(item)">
+                              Kết thúc sale
+                            </button>
+                          }
+                        </div>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        }
+      </section>
+    }
+
     <a routerLink="/dashboard" class="back-link">Quay lại Dashboard</a>
   </div>
 </app-admin-layout>
+
+@if (saleModalItem(); as sItem) {
+  <div style="position:fixed;inset:0;background:rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;z-index:1000;padding:16px;" (click)="closeSaleModal()">
+    <div style="background:#fff;border-radius:12px;max-width:440px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.2);" (click)="$event.stopPropagation()">
+      <h3 style="margin:0 0 8px;">Áp dụng khuyến mãi — {{ sItem.name }}</h3>
+      <p style="margin:0 0 14px;font-size:13px;color:#475569;">{{ saleModalAction()?.message }}</p>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <label style="font-size:13px;font-weight:600;">
+          Giảm giá (%)
+          <input type="number" min="1" max="99" [(ngModel)]="saleDiscountPercent" style="width:100%;padding:8px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;" />
+        </label>
+        <label style="font-size:13px;font-weight:600;">
+          Bắt đầu
+          <input type="datetime-local" [(ngModel)]="saleStartsAt" style="width:100%;padding:8px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;" />
+        </label>
+        <label style="font-size:13px;font-weight:600;">
+          Kết thúc
+          <input type="datetime-local" [(ngModel)]="saleEndsAt" style="width:100%;padding:8px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;" />
+        </label>
+        <label style="font-size:13px;font-weight:600;">
+          Lý do
+          <input type="text" [(ngModel)]="saleReason" style="width:100%;padding:8px;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;" />
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="refresh-button" (click)="closeSaleModal()">Hủy</button>
+        <button type="button" class="primary-button" [disabled]="isApplyingSale()" (click)="submitSaleAction()">
+          {{ isApplyingSale() ? 'Đang áp dụng...' : 'Xác nhận áp dụng' }}
+        </button>
+      </div>
+    </div>
+  </div>
+}

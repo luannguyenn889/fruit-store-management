@@ -38,7 +38,9 @@ from app.models.order import (
     OrderItem,
     OrderStatusHistory,
 )
+from app.models.reconciliation import PaymentReconciliationCase
 from app.repositories.order_repository import OrderRepository
+from app.repositories.reconciliation_repository import ReconciliationRepository
 from app.schemas.coupon import CouponValidateRequest, CouponValidateResponse
 from app.schemas.order import (
     CustomerAddressCreate,
@@ -51,6 +53,7 @@ from app.schemas.order import (
     InternalMarkFailedRequest,
     InternalMarkPaidRequest,
     InternalMarkRefundedRequest,
+    LatePaymentInfo,
     OrderCancelRequest,
     OrderCreateRequest,
     OrderDetailResponse,
@@ -59,6 +62,11 @@ from app.schemas.order import (
     OrderStatusHistoryResponse,
     OrderStatusUpdateRequest,
     OrderSummaryResponse,
+    ReconciliationCaseListResponse,
+    ReconciliationCaseResponse,
+    ReconciliationResolveRequest,
+    ReorderPreviewItemResponse,
+    ReorderPreviewResponse,
 )
 from app.services.coupon_service import CouponService, EvaluatedCoupon
 from app.services.loyalty_service import LoyaltyService
@@ -99,6 +107,7 @@ class OrderService:
     ) -> None:
         self.session = session
         self.repo = OrderRepository(session)
+        self.recon_repo = ReconciliationRepository(session)
         self.loyalty_service = LoyaltyService(session)
         self.coupon_service = CouponService(session)
         self.notification_service = NotificationService(session)
@@ -149,9 +158,22 @@ class OrderService:
         )
 
     @staticmethod
-    def _to_order_summary(order: Order) -> OrderSummaryResponse:
+    def _to_order_summary(
+        order: Order,
+        late_case: Optional[PaymentReconciliationCase] = None,
+    ) -> OrderSummaryResponse:
         """Chuyển ORM `Order` sang `OrderSummaryResponse` (gồm `customer_user_id` cho Payment)."""
         customer = order.customer
+        late_payment_info = (
+            LatePaymentInfo(
+                case_id=late_case.id,
+                resolution=late_case.resolution,
+                status=late_case.status,
+                details=late_case.details,
+            )
+            if late_case is not None
+            else None
+        )
         return OrderSummaryResponse(
             id=order.id,
             order_code=order.order_code,
@@ -180,25 +202,37 @@ class OrderService:
             created_by_staff_id=order.created_by_staff_id,
             created_at=order.created_at,
             updated_at=order.updated_at,
+            late_payment=late_payment_info,
         )
 
     @classmethod
-    def _to_order_detail(cls, order: Order) -> OrderDetailResponse:
+    def _to_order_detail(
+        cls,
+        order: Order,
+        late_case: Optional[PaymentReconciliationCase] = None,
+    ) -> OrderDetailResponse:
         """Chuyển ORM `Order` sang `OrderDetailResponse` đầy đủ dòng hàng và lịch sử."""
-        summary = cls._to_order_summary(order)
+        summary = cls._to_order_summary(order, late_case=late_case)
         history = sorted(
             order.status_history or [],
             key=lambda h: h.changed_at,
         )
         payment_deadline = None
+        payment_grace_until = None
         if order.status == "PENDING_PAYMENT":
             created_at = order.created_at
             if created_at.tzinfo is None:
                 created_at = created_at.replace(tzinfo=timezone.utc)
-            payment_deadline = created_at + timedelta(minutes=settings.ORDER_PAYMENT_TTL_MINUTES)
+            payment_deadline = created_at + timedelta(
+                minutes=settings.ORDER_PAYMENT_TTL_MINUTES
+            )
+            payment_grace_until = payment_deadline + timedelta(
+                minutes=settings.ORDER_PAYMENT_GRACE_MINUTES
+            )
         return OrderDetailResponse(
             **summary.model_dump(),
             payment_deadline_at=payment_deadline,
+            payment_grace_until=payment_grace_until,
             items=[OrderItemResponse.model_validate(i) for i in (order.items or [])],
             status_history=[
                 OrderStatusHistoryResponse.model_validate(h) for h in history
@@ -385,12 +419,17 @@ class OrderService:
         actor_id: UUID,
         request_id: Optional[str] = None,
     ) -> UUID:
-        """Gọi Inventory Service giữ hàng theo nguyên tắc FEFO với TTL 15 phút."""
+        """Gọi Inventory Service giữ hàng theo nguyên tắc FEFO với TTL = payment TTL + grace + safety buffer."""
         inv_idem_key = self._build_inventory_idempotency_key(order_idempotency_key)
+        reservation_ttl = (
+            settings.ORDER_PAYMENT_TTL_MINUTES
+            + settings.ORDER_PAYMENT_GRACE_MINUTES
+            + settings.RESERVATION_SAFETY_BUFFER_MINUTES
+        )
         payload = {
             "order_id": str(order_id),
             "idempotency_key": inv_idem_key,
-            "ttl_minutes": settings.ORDER_PAYMENT_TTL_MINUTES,
+            "ttl_minutes": reservation_ttl,
             "items": [
                 {"product_id": str(pid), "quantity": f"{qty:.3f}"}
                 for pid, qty in merged_items
@@ -808,7 +847,9 @@ class OrderService:
         item_lines: List[Tuple[UUID, Decimal, Decimal]] = []
         for req_item in payload.items:
             product_data = catalog_map[req_item.product_id]
-            unit_price = self._quantize_money(Decimal(str(product_data["price"])))
+            unit_price = self._quantize_money(
+                Decimal(str(product_data.get("effective_price") or product_data["price"]))
+            )
             line_total = self._quantize_money(req_item.quantity * unit_price)
             subtotal += line_total
             item_lines.append((req_item.product_id, req_item.quantity, line_total))
@@ -959,7 +1000,9 @@ class OrderService:
 
         for req_item in payload.items:
             product_data = catalog_map[req_item.product_id]
-            unit_price = self._quantize_money(Decimal(str(product_data["price"])))
+            unit_price = self._quantize_money(
+                Decimal(str(product_data.get("effective_price") or product_data["price"]))
+            )
             line_total = self._quantize_money(req_item.quantity * unit_price)
             subtotal += line_total
             item_lines.append((req_item.product_id, req_item.quantity, line_total))
@@ -1229,8 +1272,14 @@ class OrderService:
             limit=limit,
         )
         pages = ceil(total / limit) if total > 0 and limit > 0 else 0
+        cases_by_order = await self.recon_repo.get_latest_by_order_ids(
+            [o.id for o in orders]
+        )
         return OrderListResponse(
-            items=[self._to_order_summary(o) for o in orders],
+            items=[
+                self._to_order_summary(o, late_case=cases_by_order.get(o.id))
+                for o in orders
+            ],
             total=total,
             page=page,
             limit=limit,
@@ -1255,7 +1304,8 @@ class OrderService:
                 code="FORBIDDEN",
                 message="Bạn không có quyền xem đơn hàng của khách hàng khác.",
             )
-        return self._to_order_detail(order)
+        late_case = await self.recon_repo.get_latest_by_order_id(order.id)
+        return self._to_order_detail(order, late_case=late_case)
 
     async def get_order_history(
         self, order_id: UUID, actor: Actor
@@ -1462,12 +1512,16 @@ class OrderService:
         request_id: Optional[str] = None,
     ) -> ExpireOverdueOrdersResponse:
         """
-        Quét các đơn `PENDING_PAYMENT` quá hạn TTL (mặc định 15 phút), giải phóng giữ hàng
-        bên Inventory Service và chuyển sang trạng thái `EXPIRED` (FR-D09, AC-16).
+        Quét các đơn `PENDING_PAYMENT` quá hạn TTL + grace period (mặc định 15 + 3 = 18 phút),
+        giải phóng giữ hàng bên Inventory Service và chuyển sang trạng thái `EXPIRED` (FR-D09, AC-16).
         """
         now = _utc_now()
-        cutoff = now - timedelta(minutes=settings.ORDER_PAYMENT_TTL_MINUTES)
-        overdue_orders = await self.repo.get_overdue_pending_orders(cutoff)
+        cutoff = now - timedelta(
+            minutes=settings.ORDER_PAYMENT_TTL_MINUTES + settings.ORDER_PAYMENT_GRACE_MINUTES
+        )
+        overdue_orders = await self.repo.get_overdue_pending_orders(
+            cutoff, limit=settings.ORDER_EXPIRE_BATCH
+        )
 
         expired_ids: List[UUID] = []
         for order in overdue_orders:
@@ -1489,7 +1543,10 @@ class OrderService:
             previous_status = order.status
             order.status = "EXPIRED"
             order.updated_at = now
-            expire_note = f"Tự động hủy do quá hạn thanh toán ({settings.ORDER_PAYMENT_TTL_MINUTES} phút)"
+            expire_note = (
+                f"Tự động hủy do quá hạn thanh toán "
+                f"({settings.ORDER_PAYMENT_TTL_MINUTES} phút + {settings.ORDER_PAYMENT_GRACE_MINUTES} phút ân hạn)"
+            )
             self.repo.add_status_history(
                 OrderStatusHistory(
                     order_id=order.id,
@@ -1541,7 +1598,8 @@ class OrderService:
                 code="ORDER_NOT_FOUND",
                 message=f"Không tìm thấy đơn hàng {order_id}.",
             )
-        return self._to_order_detail(order)
+        late_case = await self.recon_repo.get_latest_by_order_id(order.id)
+        return self._to_order_detail(order, late_case=late_case)
 
     async def mark_order_paid(
         self,
@@ -1553,8 +1611,9 @@ class OrderService:
         """
         Payment Service gọi khi thanh toán `SUCCEEDED`:
         - Idempotent nếu đơn đã `PAID`.
-        - Gọi Inventory `/reservations/{id}/commit` để trừ tồn kho FEFO & ghi `SALE_OUT`.
-        - Đặt `payment_status = "PAID"`, `status = "PAID"` và ghi `order_status_history`.
+        - Nếu đơn đang `EXPIRED`/`CANCELLED` hoặc reservation đã bị thu hồi -> đi vào
+          luồng đối soát thanh toán đến muộn (`_handle_late_payment`), KHÔNG trả 409 làm mất dấu tiền.
+        - Ngược lại gọi Inventory `/reservations/{id}/commit`, đặt `PAID` và gửi thông báo.
         """
         order = await self.repo.get_order_by_id(order_id, for_update=True)
         if not order:
@@ -1565,22 +1624,36 @@ class OrderService:
             )
 
         if order.payment_status == "PAID":
-            return self._to_order_detail(order)
+            late_case = await self.recon_repo.get_latest_by_order_id(order.id)
+            return self._to_order_detail(order, late_case=late_case)
 
         if order.status in ("CANCELLED", "EXPIRED"):
-            raise AppError(
-                status_code=409,
-                code="ORDER_NOT_PAYABLE",
-                message=f"Đơn hàng {order.order_code} đang ở trạng thái {order.status}, không thể xác nhận thanh toán.",
-                details={"status": order.status, "payment_status": order.payment_status},
+            return await self._handle_late_payment(
+                order, payload, request_id=request_id
             )
 
         if order.reservation_id is not None:
-            await self.commit_inventory_reservation(
-                order.reservation_id,
-                actor_id=payload.performed_by_user_id or SYSTEM_ACTOR_ID,
-                request_id=request_id,
-            )
+            try:
+                await self.commit_inventory_reservation(
+                    order.reservation_id,
+                    actor_id=payload.performed_by_user_id or SYSTEM_ACTOR_ID,
+                    request_id=request_id,
+                )
+            except AppError as exc:
+                if exc.code in ("INVALID_RESERVATION_STATUS", "RESERVATION_NOT_FOUND"):
+                    logger.warning(
+                        "Reservation %s của đơn %s không thể commit (%s), chuyển sang luồng đối soát thanh toán đến muộn.",
+                        order.reservation_id,
+                        order.order_code,
+                        exc.code,
+                    )
+                    return await self._handle_late_payment(
+                        order,
+                        payload,
+                        request_id=request_id,
+                        trigger_note=f"Reservation status error: {exc.code}",
+                    )
+                raise
 
         now = _utc_now()
         previous_status = order.status
@@ -1758,7 +1831,429 @@ class OrderService:
             actor_id=payload.performed_by_user_id,
             now=now,
         )
+        open_case = await self.recon_repo.get_open_by_order_id(
+            order.id, payment_id=payload.payment_id
+        )
+        if open_case is None:
+            open_case = await self.recon_repo.get_open_by_order_id(order.id)
+        if open_case is not None and open_case.resolution == "REFUND_REQUIRED":
+            open_case.resolution = "REFUNDED"
+            open_case.status = "RESOLVED"
+            open_case.resolved_at = now
+            open_case.resolved_by_user_id = payload.performed_by_user_id
+            open_case.resolution_note = payload.reason
         await self.session.commit()
 
         updated = await self.repo.get_order_by_id(order.id)
-        return self._to_order_detail(updated or order)
+        late_case = await self.recon_repo.get_latest_by_order_id(order.id)
+        return self._to_order_detail(updated or order, late_case=late_case)
+
+    async def _handle_late_payment(
+        self,
+        order: Order,
+        payload: InternalMarkPaidRequest,
+        *,
+        request_id: Optional[str] = None,
+        trigger_note: Optional[str] = None,
+    ) -> OrderDetailResponse:
+        """
+        Xử lý thanh toán đến muộn (idempotent theo `payment_id`):
+        - `CANCELLED` (khách tự hủy) -> luôn `REFUND_REQUIRED`, không khôi phục.
+        - `EXPIRED` hoặc `PENDING_PAYMENT` mất reservation -> thử reserve + commit lại kho:
+          + Đủ hàng: khôi phục `PAID`, giữ nguyên coupon (chấp nhận overshoot), trừ lại điểm (ghi shortfall nếu thiếu).
+          + Thiếu hàng: giữ nguyên trạng thái, tạo case `REFUND_REQUIRED` (OPEN) + thông báo khách & Manager.
+        """
+        existing_case = await self.recon_repo.get_by_payment_id(payload.payment_id)
+        if existing_case is not None:
+            return self._to_order_detail(order, late_case=existing_case)
+
+        now = _utc_now()
+        original_status = order.status
+        can_attempt_restore = original_status in ("EXPIRED", "PENDING_PAYMENT")
+        details: Dict[str, Any] = {}
+        if trigger_note:
+            details["trigger"] = trigger_note
+
+        refund_reason: Optional[str] = None
+        if not can_attempt_restore:
+            refund_reason = "Đơn hàng đã bị hủy trước khi nhận được thanh toán."
+            details["reason_code"] = "ORDER_CANCELLED"
+        else:
+            merged_quantities: Dict[UUID, Decimal] = {}
+            for item in order.items or []:
+                merged_quantities[item.product_id] = (
+                    merged_quantities.get(item.product_id, Decimal("0.000"))
+                    + item.quantity
+                )
+            late_idem = f"late-{payload.payment_id}"
+            try:
+                new_res_id = await self.reserve_inventory(
+                    order_id=order.id,
+                    order_idempotency_key=late_idem,
+                    merged_items=list(merged_quantities.items()),
+                    actor_id=payload.performed_by_user_id or SYSTEM_ACTOR_ID,
+                    request_id=request_id,
+                )
+                await self.commit_inventory_reservation(
+                    new_res_id,
+                    actor_id=payload.performed_by_user_id or SYSTEM_ACTOR_ID,
+                    request_id=request_id,
+                )
+            except AppError as exc:
+                refund_reason = (
+                    f"Không thể giữ lại tồn kho để khôi phục đơn: {exc.message}"
+                )
+                details["reason_code"] = exc.code
+                details["stock_error"] = exc.details
+            else:
+                order.reservation_id = new_res_id
+                order.status = "PAID"
+                order.payment_status = "PAID"
+                order.updated_at = now
+
+                coupon_info = await self.coupon_service.reapply_redeemed_in_tx(
+                    order.id, now
+                )
+                if coupon_info.get("reapplied") or coupon_info.get("coupon_overshoot"):
+                    details["coupon"] = coupon_info
+                points_info = await self.loyalty_service.reapply_redeemed_points_in_tx(
+                    order=order,
+                    actor_id=payload.performed_by_user_id,
+                    now=now,
+                )
+                if points_info.get("requested", 0) > 0:
+                    details["points_reapply"] = points_info
+                await self.loyalty_service.earn_points_and_update_tier_in_tx(
+                    order=order,
+                    actor_id=payload.performed_by_user_id,
+                    now=now,
+                )
+
+                self.repo.add_status_history(
+                    OrderStatusHistory(
+                        order_id=order.id,
+                        old_status=original_status,
+                        new_status="PAID",
+                        note=(
+                            f"Khôi phục đơn do thanh toán đến muộn "
+                            f"({payload.method}, payment_id={payload.payment_id}, "
+                            f"số tiền={self._quantize_money(payload.amount):.2f})"
+                        ),
+                        changed_by_user_id=payload.performed_by_user_id,
+                    )
+                )
+                case = PaymentReconciliationCase(
+                    order_id=order.id,
+                    payment_id=payload.payment_id,
+                    amount=self._quantize_money(payload.amount),
+                    method=payload.method,
+                    provider_transaction_id=payload.provider_transaction_id,
+                    case_type="LATE_PAYMENT",
+                    order_status_at_receipt=original_status,
+                    resolution="RESTORED",
+                    status="RESOLVED",
+                    details=details or None,
+                    resolved_at=now,
+                    resolved_by_user_id=payload.performed_by_user_id,
+                    resolution_note="Tự động giữ lại hàng và khôi phục đơn sang PAID.",
+                )
+                self.recon_repo.add_case(case)
+                await self.notification_service.enqueue_late_payment_restored_in_tx(
+                    order=order,
+                    payment_id=payload.payment_id,
+                    amount=payload.amount,
+                    method=payload.method,
+                    provider_transaction_id=payload.provider_transaction_id,
+                    paid_at=payload.paid_at or now,
+                )
+                await self.session.commit()
+                order_event_bus.publish(
+                    order.id,
+                    {
+                        "type": "order_paid",
+                        "order_id": str(order.id),
+                        "order_code": order.order_code,
+                        "status": order.status,
+                        "payment_status": order.payment_status,
+                        "total_amount": f"{order.total_amount:.2f}",
+                        "points_earned": int(order.points_earned or 0),
+                        "payment_id": str(payload.payment_id),
+                        "method": payload.method,
+                        "restored": True,
+                    },
+                )
+                updated = await self.repo.get_order_by_id(order.id)
+                return self._to_order_detail(updated or order, late_case=case)
+
+        case = PaymentReconciliationCase(
+            order_id=order.id,
+            payment_id=payload.payment_id,
+            amount=self._quantize_money(payload.amount),
+            method=payload.method,
+            provider_transaction_id=payload.provider_transaction_id,
+            case_type="LATE_PAYMENT",
+            order_status_at_receipt=original_status,
+            resolution="REFUND_REQUIRED",
+            status="OPEN",
+            details=details or None,
+        )
+        self.recon_repo.add_case(case)
+        await self.session.flush()
+        self.repo.add_status_history(
+            OrderStatusHistory(
+                order_id=order.id,
+                old_status=original_status,
+                new_status=original_status,
+                note=(
+                    f"Thanh toán đến muộn (payment_id={payload.payment_id}, "
+                    f"số tiền={self._quantize_money(payload.amount):.2f}) - cần hoàn tiền: {refund_reason}"
+                ),
+                changed_by_user_id=payload.performed_by_user_id,
+            )
+        )
+        await self.notification_service.enqueue_late_payment_refund_pending_in_tx(
+            order=order,
+            payment_id=payload.payment_id,
+            amount=payload.amount,
+            reason=refund_reason or "Đơn hàng đã hết hạn hoặc hết tồn kho.",
+        )
+        await self.notification_service.enqueue_manager_alert_in_tx(
+            order=order,
+            payment_id=payload.payment_id,
+            amount=payload.amount,
+            case_id=case.id,
+            reason=refund_reason or "Đơn hàng đã hết hạn hoặc hết tồn kho.",
+        )
+        await self.session.commit()
+        updated = await self.repo.get_order_by_id(order.id)
+        return self._to_order_detail(updated or order, late_case=case)
+
+    # =========================================================================
+    # 6. ĐỐI SOÁT THANH TOÁN ĐẾN MUỘN & XEM TRƯỚC ĐẶT LẠI ĐƠN (REORDER PREVIEW)
+    # =========================================================================
+    async def list_reconciliation_cases(
+        self,
+        *,
+        status: Optional[str] = None,
+        resolution: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> ReconciliationCaseListResponse:
+        rows, total = await self.recon_repo.list_cases(
+            status=status, resolution=resolution, page=page, limit=limit
+        )
+        items = [
+            ReconciliationCaseResponse(
+                id=case.id,
+                order_id=case.order_id,
+                order_code=order_code,
+                payment_id=case.payment_id,
+                amount=case.amount,
+                method=case.method,
+                provider_transaction_id=case.provider_transaction_id,
+                case_type=case.case_type,
+                order_status_at_receipt=case.order_status_at_receipt,
+                resolution=case.resolution,
+                status=case.status,
+                details=case.details,
+                created_at=case.created_at,
+                resolved_at=case.resolved_at,
+                resolved_by_user_id=case.resolved_by_user_id,
+                resolution_note=case.resolution_note,
+            )
+            for case, order_code in rows
+        ]
+        pages = ceil(total / limit) if total > 0 and limit > 0 else 0
+        return ReconciliationCaseListResponse(
+            items=items, total=total, page=page, limit=limit, pages=pages
+        )
+
+    async def resolve_reconciliation_case(
+        self,
+        case_id: UUID,
+        payload: ReconciliationResolveRequest,
+        *,
+        actor: Actor,
+    ) -> ReconciliationCaseResponse:
+        case = await self.recon_repo.get_by_id(case_id)
+        if case is None:
+            raise AppError(
+                status_code=404,
+                code="RECONCILIATION_CASE_NOT_FOUND",
+                message=f"Không tìm thấy hồ sơ đối soát {case_id}.",
+            )
+        if case.status != "RESOLVED":
+            case.status = "RESOLVED"
+            if case.resolution == "REFUND_REQUIRED":
+                case.resolution = "MANUAL_RESOLVED"
+            case.resolved_at = _utc_now()
+            case.resolved_by_user_id = actor.id
+            case.resolution_note = payload.note
+            await self.session.commit()
+            await self.session.refresh(case)
+        order = await self.repo.get_order_by_id(case.order_id)
+        return ReconciliationCaseResponse(
+            id=case.id,
+            order_id=case.order_id,
+            order_code=order.order_code if order else None,
+            payment_id=case.payment_id,
+            amount=case.amount,
+            method=case.method,
+            provider_transaction_id=case.provider_transaction_id,
+            case_type=case.case_type,
+            order_status_at_receipt=case.order_status_at_receipt,
+            resolution=case.resolution,
+            status=case.status,
+            details=case.details,
+            created_at=case.created_at,
+            resolved_at=case.resolved_at,
+            resolved_by_user_id=case.resolved_by_user_id,
+            resolution_note=case.resolution_note,
+        )
+
+    async def _fetch_public_stock_map(
+        self, request_id: Optional[str] = None
+    ) -> Dict[UUID, Decimal]:
+        url = (
+            f"{settings.INVENTORY_SERVICE_URL.rstrip('/')}"
+            f"{settings.API_V1_STR}/inventory/stock/public"
+        )
+        headers = self._service_headers(request_id=request_id)
+        try:
+            if self._http_client is not None:
+                resp = await self._http_client.get(url, headers=headers)
+            else:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    resp = await client.get(url, headers=headers)
+            if resp.status_code != 200:
+                return {}
+            data = resp.json()
+            stock_map: Dict[UUID, Decimal] = {}
+            for row in data.get("products", []):
+                pid = UUID(str(row["product_id"]))
+                stock_map[pid] = Decimal(str(row.get("available_quantity") or "0"))
+            return stock_map
+        except Exception as exc:
+            logger.warning("Không thể lấy tồn kho công khai khi reorder-preview: %s", exc)
+            return {}
+
+    async def get_reorder_preview(
+        self,
+        order_id: UUID,
+        actor: Actor,
+        *,
+        request_id: Optional[str] = None,
+    ) -> ReorderPreviewResponse:
+        order = await self.repo.get_order_by_id(order_id)
+        if not order:
+            raise AppError(
+                status_code=404,
+                code="ORDER_NOT_FOUND",
+                message=f"Không tìm thấy đơn hàng {order_id}.",
+            )
+        if actor.role == "CUSTOMER" and (
+            order.customer is None or order.customer.user_id != actor.id
+        ):
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="Bạn không có quyền đặt lại đơn hàng của khách hàng khác.",
+            )
+
+        stock_map = await self._fetch_public_stock_map(request_id=request_id)
+        headers = self._service_headers(request_id=request_id)
+
+        async def _check_product(pid: UUID) -> Tuple[UUID, Optional[Dict[str, Any]], Optional[str]]:
+            try:
+                if self._http_client is not None:
+                    _, resp = await self._fetch_single_catalog_product(
+                        self._http_client, pid, headers
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=8.0) as client:
+                        _, resp = await self._fetch_single_catalog_product(
+                            client, pid, headers
+                        )
+                if resp.status_code == 404:
+                    return pid, None, "Sản phẩm không còn tồn tại."
+                if resp.status_code >= 400:
+                    return pid, None, "Không thể kiểm tra trạng thái sản phẩm."
+                return pid, resp.json(), None
+            except Exception:
+                return pid, None, "Tạm thời không kiểm tra được giá hiện tại."
+
+        unique_pids = list(dict.fromkeys(i.product_id for i in (order.items or [])))
+        prod_results = await asyncio.gather(*(_check_product(pid) for pid in unique_pids))
+        prod_map = {pid: (data, err) for pid, data, err in prod_results}
+
+        preview_items: List[ReorderPreviewItemResponse] = []
+        addable = 0
+        unavailable = 0
+        for item in order.items or []:
+            pdata, perr = prod_map.get(item.product_id, (None, "Không tìm thấy."))
+            avail = stock_map.get(item.product_id, Decimal("0.000"))
+            old_price = self._quantize_money(item.unit_price_snapshot)
+            if pdata is None:
+                unavailable += 1
+                preview_items.append(
+                    ReorderPreviewItemResponse(
+                        product_id=item.product_id,
+                        product_sku=item.product_sku_snapshot,
+                        product_name=item.product_name_snapshot,
+                        unit=item.unit_snapshot,
+                        quantity=item.quantity,
+                        old_price=old_price,
+                        current_price=None,
+                        price_changed=False,
+                        available_qty=avail,
+                        can_add=False,
+                        reason=perr or "Sản phẩm ngừng kinh doanh.",
+                    )
+                )
+                continue
+
+            status_str = str(pdata.get("status") or "ACTIVE").upper()
+            cur_price = self._quantize_money(
+                Decimal(str(pdata.get("effective_price") or pdata["price"]))
+            )
+            price_changed = cur_price != old_price
+            if status_str != "ACTIVE":
+                unavailable += 1
+                can_add = False
+                reason = f"Sản phẩm hiện ở trạng thái {status_str}."
+            elif avail <= Decimal("0.000"):
+                unavailable += 1
+                can_add = False
+                reason = "Sản phẩm hiện đã hết hàng."
+            elif avail < item.quantity:
+                addable += 1
+                can_add = True
+                reason = f"Chỉ còn {avail.normalize()} {item.unit_snapshot} trong kho."
+            else:
+                addable += 1
+                can_add = True
+                reason = None
+
+            preview_items.append(
+                ReorderPreviewItemResponse(
+                    product_id=item.product_id,
+                    product_sku=str(pdata.get("sku") or item.product_sku_snapshot),
+                    product_name=str(pdata.get("name") or item.product_name_snapshot),
+                    unit=str(pdata.get("unit") or item.unit_snapshot),
+                    quantity=min(item.quantity, avail) if can_add else item.quantity,
+                    old_price=old_price,
+                    current_price=cur_price,
+                    price_changed=price_changed,
+                    available_qty=avail,
+                    can_add=can_add,
+                    reason=reason,
+                )
+            )
+
+        return ReorderPreviewResponse(
+            order_id=order.id,
+            order_code=order.order_code,
+            items=preview_items,
+            addable_count=addable,
+            unavailable_count=unavailable,
+        )

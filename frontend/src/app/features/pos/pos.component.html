@@ -232,7 +232,7 @@
                 <div class="cart-item-info">
                   <div class="cart-item-name">{{ item.product.name }}</div>
                   <div class="cart-item-price">
-                    {{ formatVnd(item.product.price) }} / {{ formatUnitLabel(item.product.unit) }}
+                    {{ formatVnd(item.product.effective_price || item.product.price) }} / {{ formatUnitLabel(item.product.unit) }}
                   </div>
                 </div>
 

@@ -21,6 +21,8 @@ export interface Supplier {
   name: string;
   phone?: string | null;
   address?: string | null;
+  lead_time_days?: number;
+  order_cycle_days?: number;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -39,6 +41,8 @@ export interface SupplierCreatePayload {
   name: string;
   phone?: string;
   address?: string;
+  lead_time_days?: number;
+  order_cycle_days?: number;
   is_active?: boolean;
 }
 
@@ -47,6 +51,8 @@ export interface SupplierUpdatePayload {
   name?: string;
   phone?: string;
   address?: string;
+  lead_time_days?: number;
+  order_cycle_days?: number;
   is_active?: boolean;
 }
 

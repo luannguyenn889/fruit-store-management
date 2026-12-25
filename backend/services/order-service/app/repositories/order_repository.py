@@ -292,9 +292,12 @@ class OrderRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_overdue_pending_orders(self, cutoff_time: datetime) -> List[Order]:
+    async def get_overdue_pending_orders(
+        self, cutoff_time: datetime, limit: int = 50
+    ) -> List[Order]:
         """
-        Tìm các đơn hàng đang `PENDING_PAYMENT` đã quá thời hạn TTL (`created_at <= cutoff_time`).
+        Tìm các đơn hàng đang `PENDING_PAYMENT` đã quá thời hạn TTL + grace (`created_at <= cutoff_time`).
+        Dùng `SELECT ... FOR UPDATE SKIP LOCKED` trên PostgreSQL để an toàn khi chạy nhiều worker.
         """
         stmt = (
             select(Order)
@@ -310,9 +313,10 @@ class OrderRepository:
                 )
             )
             .order_by(Order.created_at.asc())
+            .limit(limit)
         )
         if self._supports_row_lock():
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update(skip_locked=True, of=Order)
 
         result = await self.session.execute(stmt)
         return list(result.scalars().all())

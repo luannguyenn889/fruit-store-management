@@ -83,7 +83,10 @@ export class ShopComponent implements OnInit {
   cart = signal<Array<{ product: Product; quantity: number }>>([]);
   cartItemCount = computed(() => this.cart().length);
   cartSubtotal = computed(() =>
-    this.cart().reduce((total, item) => total + Number(item.product.price) * item.quantity, 0)
+    this.cart().reduce(
+      (total, item) => total + Number(item.product.effective_price || item.product.price) * item.quantity,
+      0
+    )
   );
   isLoggedIn = computed(() => this.authService.isLoggedIn());
   isCustomer = computed(() => this.authService.hasRole('CUSTOMER'));
@@ -256,6 +259,10 @@ export class ShopComponent implements OnInit {
         }
         if (params['view'] === 'checkout') {
           this.shopView.set('checkout');
+        }
+        const reorderId = typeof params['reorder'] === 'string' ? params['reorder'].trim() : '';
+        if (reorderId && this.isCustomer()) {
+          this.reorderFromOrder(reorderId);
         }
 
         this.loadProducts(1);
@@ -939,15 +946,97 @@ export class ShopComponent implements OnInit {
     }
   }
 
+  private getOrderPaymentDeadlineMs(order: Order): number {
+    if (order.payment_deadline_at) {
+      const parsed = new Date(order.payment_deadline_at).getTime();
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return new Date(order.created_at).getTime() + 15 * 60 * 1000;
+  }
+
+  private getOrderGraceDeadlineMs(order: Order): number {
+    if (order.payment_grace_until) {
+      const parsed = new Date(order.payment_grace_until).getTime();
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return this.getOrderPaymentDeadlineMs(order) + 3 * 60 * 1000;
+  }
+
   private updateCountdown(order: Order): void {
-    const deadline = new Date(order.created_at).getTime() + 15 * 60 * 1000;
+    const deadline = this.getOrderPaymentDeadlineMs(order);
     const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
     this.countdownSeconds.set(remaining);
     if (remaining === 0) {
       this.countdownExpired.set(true);
       this.clearCountdown();
       this.refreshOrderStatus();
+      // Poll lại sau thời gian ân hạn để cập nhật nếu ngân hàng xác nhận trễ
+      this.watchActiveOrderEvents(order.id);
     }
+  }
+
+  reorderFromOrder(orderId: string): void {
+    if (!this.isCustomer()) {
+      this.toastService.warning('Vui lòng đăng nhập tài khoản khách hàng để đặt lại đơn.');
+      return;
+    }
+    this.orderService.getReorderPreview(orderId).subscribe({
+      next: preview => {
+        const addable = preview.items.filter(i => i.can_add);
+        const skipped = preview.items.filter(i => !i.can_add);
+        const priceChanged = addable.filter(i => i.price_changed);
+        if (addable.length === 0) {
+          this.toastService.warning(
+            `Không thể đặt lại đơn ${preview.order_code}: tất cả sản phẩm đều hết hàng hoặc ngừng bán.`
+          );
+          return;
+        }
+        this.activeOrder.set(null);
+        this.activePayment.set(null);
+        this.clearPersistedOrder();
+        const nextCart: Array<{ product: Product; quantity: number }> = [];
+        for (const item of addable) {
+          const priceStr = String(item.current_price ?? item.old_price);
+          const synthetic: Product = {
+            id: item.product_id,
+            category_id: '',
+            sku: item.product_sku,
+            name: item.product_name,
+            slug: item.product_sku.toLowerCase(),
+            unit: (item.unit as Product['unit']) || 'kg',
+            price: priceStr,
+            effective_price: priceStr,
+            default_shelf_life_days: 7,
+            storage_condition: 'COOL_2_8C',
+            status: 'ACTIVE',
+            images: [],
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          };
+          const qty = Number(item.quantity);
+          nextCart.push({
+            product: synthetic,
+            quantity: Number.isFinite(qty) && qty > 0 ? qty : 1
+          });
+        }
+        this.cart.set(nextCart);
+        this.persistCart();
+        this.shopView.set('checkout');
+        const notes: string[] = [`Đã thêm ${addable.length} sản phẩm từ đơn ${preview.order_code}`];
+        if (skipped.length > 0) {
+          notes.push(`bỏ qua ${skipped.length} món hết hàng/ngừng bán`);
+        }
+        if (priceChanged.length > 0) {
+          notes.push(`${priceChanged.length} món đã cập nhật giá hiện tại`);
+        }
+        this.toastService.info(`${notes.join(' • ')}.`);
+      },
+      error: err => {
+        this.toastService.error(
+          this.extractError(err, 'Không thể kiểm tra sản phẩm để đặt lại đơn.')
+        );
+      }
+    });
   }
 
   private clearCountdown(): void {
@@ -1138,14 +1227,14 @@ export class ShopComponent implements OnInit {
       };
       const currentUserId = this.authService.currentUser()?.id;
       const order = data.order;
-      const deadline = order ? new Date(order.created_at).getTime() + 15 * 60 * 1000 : 0;
+      const keepUntil = order ? this.getOrderGraceDeadlineMs(order) : 0;
       if (
         !order ||
         !currentUserId ||
         data.userId !== currentUserId ||
         order.status !== 'PENDING_PAYMENT' ||
-        !Number.isFinite(deadline) ||
-        deadline <= Date.now()
+        !Number.isFinite(keepUntil) ||
+        keepUntil <= Date.now()
       ) {
         this.clearPersistedOrder();
         return;
@@ -1166,13 +1255,13 @@ export class ShopComponent implements OnInit {
   private persistActiveOrder(): void {
     const order = this.activeOrder();
     const userId = this.authService.currentUser()?.id;
-    const deadline = order ? new Date(order.created_at).getTime() + 15 * 60 * 1000 : 0;
+    const keepUntil = order ? this.getOrderGraceDeadlineMs(order) : 0;
     if (
       !order ||
       !userId ||
       order.status !== 'PENDING_PAYMENT' ||
-      !Number.isFinite(deadline) ||
-      deadline <= Date.now()
+      !Number.isFinite(keepUntil) ||
+      keepUntil <= Date.now()
     ) {
       this.clearPersistedOrder();
       return;

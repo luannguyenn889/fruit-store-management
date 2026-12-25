@@ -5,7 +5,9 @@ Nhiệm vụ: Export đầy đủ 5 ORM models Read-Model để Alembic (`env.py
 
 from app.models.reporting import (
     DailySalesSummary,
+    InboundSummary,
     InventorySnapshot,
+    ProductDim,
     ProductSalesSummary,
     SyncCheckpoint,
     WastageSummary,
@@ -17,4 +19,6 @@ __all__ = [
     "WastageSummary",
     "InventorySnapshot",
     "SyncCheckpoint",
+    "ProductDim",
+    "InboundSummary",
 ]

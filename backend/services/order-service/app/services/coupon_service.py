@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from math import ceil
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -702,3 +702,44 @@ class CouponService:
     ) -> bool:
         """Hoàn lượt mã (`RESERVED` -> `RELEASED`, giảm `used_count`) khi đơn hủy/hết hạn/thất bại."""
         return await self.repo.atomic_release_redemption_for_order(order_id, reason, now)
+
+    async def reapply_redeemed_in_tx(
+        self, order_id: UUID, now: datetime
+    ) -> Dict[str, Any]:
+        """
+        Khôi phục lượt sử dụng mã khi đơn EXPIRED được khôi phục do thanh toán đến muộn.
+        - Bỏ qua kiểm tra `usage_limit` để giữ nguyên ưu đãi khách đã thanh toán.
+        - Ghi nhận `coupon_overshoot = True` nếu `used_count > usage_limit` để Manager theo dõi.
+        """
+        redemption = await self.repo.get_redemption_by_order_id(order_id)
+        if redemption is None:
+            return {"reapplied": False, "coupon_overshoot": False}
+        if redemption.status == "REDEEMED":
+            return {
+                "reapplied": False,
+                "already_redeemed": True,
+                "coupon_code": redemption.coupon_code_snapshot,
+                "coupon_overshoot": False,
+            }
+
+        coupon = await self.repo.get_by_id(redemption.coupon_id)
+        redemption.status = "REDEEMED"
+        redemption.redeemed_at = now
+        overshoot = False
+        if coupon is not None:
+            if coupon.usage_limit is not None and int(coupon.used_count or 0) >= int(coupon.usage_limit):
+                # Giữ nguyên CHECK constraint chk_coupons_used_lte_limit trong DB;
+                # vẫn chốt redemption=REDEEMED để bảo toàn ưu đãi khách đã trả tiền
+                # và báo cờ coupon_overshoot vào hồ sơ đối soát.
+                overshoot = True
+            else:
+                coupon.used_count = int(coupon.used_count or 0) + 1
+                coupon.updated_at = now
+        await self.session.flush()
+        return {
+            "reapplied": True,
+            "coupon_code": redemption.coupon_code_snapshot,
+            "coupon_overshoot": overshoot,
+            "used_count": int(coupon.used_count) if coupon is not None else None,
+            "usage_limit": coupon.usage_limit if coupon is not None else None,
+        }

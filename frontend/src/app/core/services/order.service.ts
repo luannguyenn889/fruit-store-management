@@ -89,6 +89,62 @@ export interface OrderStatusHistory {
   changed_at: string;
 }
 
+export interface LatePaymentInfo {
+  case_id: string;
+  resolution: 'RESTORED' | 'REFUND_REQUIRED' | 'REFUNDED' | 'MANUAL_RESOLVED' | string;
+  status: 'OPEN' | 'RESOLVED' | string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface ReconciliationCase {
+  id: string;
+  order_id: string;
+  order_code?: string | null;
+  payment_id: string;
+  amount: string;
+  method: string;
+  provider_transaction_id?: string | null;
+  case_type: string;
+  order_status_at_receipt: string;
+  resolution: string;
+  status: 'OPEN' | 'RESOLVED' | string;
+  details?: Record<string, unknown> | null;
+  created_at: string;
+  resolved_at?: string | null;
+  resolved_by_user_id?: string | null;
+  resolution_note?: string | null;
+}
+
+export interface ReconciliationCaseListResponse {
+  items: ReconciliationCase[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+export interface ReorderPreviewItem {
+  product_id: string;
+  product_sku: string;
+  product_name: string;
+  unit: string;
+  quantity: string;
+  old_price: string;
+  current_price?: string | null;
+  price_changed: boolean;
+  available_qty: string;
+  can_add: boolean;
+  reason?: string | null;
+}
+
+export interface ReorderPreviewResponse {
+  order_id: string;
+  order_code: string;
+  items: ReorderPreviewItem[];
+  addable_count: number;
+  unavailable_count: number;
+}
+
 export interface Order {
   id: string;
   order_code: string;
@@ -116,6 +172,8 @@ export interface Order {
   created_at: string;
   updated_at: string;
   payment_deadline_at?: string | null;
+  payment_grace_until?: string | null;
+  late_payment?: LatePaymentInfo | null;
   items?: OrderItem[];
   status_history?: OrderStatusHistory[];
 }
@@ -312,5 +370,36 @@ export class OrderService {
     return this.http.post<Order>(`${this.apiUrl}/${orderId}/cancel`, payload, {
       headers: this.authService.getAuthHeaders()
     });
+  }
+
+  getReorderPreview(orderId: string): Observable<ReorderPreviewResponse> {
+    return this.http.get<ReorderPreviewResponse>(`${this.apiUrl}/${orderId}/reorder-preview`, {
+      headers: this.authService.getAuthHeaders()
+    });
+  }
+
+  listReconciliationCases(filters: {
+    status?: string;
+    resolution?: string;
+    page?: number;
+    limit?: number;
+  } = {}): Observable<ReconciliationCaseListResponse> {
+    let params = new HttpParams()
+      .set('page', String(filters.page ?? 1))
+      .set('limit', String(filters.limit ?? 20));
+    if (filters.status) params = params.set('status', filters.status);
+    if (filters.resolution) params = params.set('resolution', filters.resolution);
+    return this.http.get<ReconciliationCaseListResponse>(
+      `${this.apiUrl}/reconciliation-cases`,
+      { headers: this.authService.getAuthHeaders(), params }
+    );
+  }
+
+  resolveReconciliationCase(caseId: string, note: string): Observable<ReconciliationCase> {
+    return this.http.post<ReconciliationCase>(
+      `${this.apiUrl}/reconciliation-cases/${caseId}/resolve`,
+      { note },
+      { headers: this.authService.getAuthHeaders() }
+    );
   }
 }

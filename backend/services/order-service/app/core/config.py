@@ -34,6 +34,10 @@ class OrderSettings(BaseSettings):
 
     # Tham số nghiệp vụ mặc định theo SRS (BR-06, FR-D09)
     ORDER_PAYMENT_TTL_MINUTES: int = 15
+    ORDER_PAYMENT_GRACE_MINUTES: int = 3
+    ORDER_EXPIRE_BATCH: int = 50
+    RESERVATION_SAFETY_BUFFER_MINUTES: int = 2
+    MANAGER_ALERT_EMAILS: str = ""
 
     # Cấu hình Gmail SMTP gửi hóa đơn điện tử bất đồng bộ (Outbox Worker)
     SMTP_HOST: str = "smtp.gmail.com"
