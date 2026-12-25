@@ -27,6 +27,7 @@ from app.schemas.catalog import (
     PriceUpdateRequest,
     ProductCreate,
     ProductResponse,
+    ProductSaleRequest,
     ProductUpdate,
 )
 from app.services import catalog_service
@@ -137,6 +138,10 @@ async def get_products(
         alias="status",
         description="Lọc theo trạng thái: ACTIVE, INACTIVE, OUT_OF_SEASON",
     ),
+    on_sale: Optional[bool] = Query(
+        default=None,
+        description="Lọc sản phẩm đang giảm giá (true/false)",
+    ),
     session: AsyncSession = Depends(get_db),
 ) -> PaginatedProductsResponse:
     """Tra cứu danh sách sản phẩm trái cây có hỗ trợ lọc và phân trang."""
@@ -150,6 +155,7 @@ async def get_products(
         max_price=max_price,
         sort_by=sort_by,
         status=status_filter,
+        on_sale=on_sale,
     )
 
 
@@ -208,6 +214,34 @@ async def deactivate_product(
 ) -> ProductResponse:
     """Chuyển trạng thái sản phẩm sang `INACTIVE` để bảo toàn tham chiếu lịch sử."""
     return await catalog_service.deactivate_product(session, product_id)
+
+
+@router.post(
+    "/products/{product_id}/sale",
+    response_model=ProductResponse,
+    summary="Thiết lập giá khuyến mãi có thời hạn (Chỉ Manager, Admin)",
+)
+async def set_product_sale(
+    product_id: UUID,
+    payload: ProductSaleRequest,
+    session: AsyncSession = Depends(get_db),
+    actor: Actor = Depends(require_roles("MANAGER", "ADMIN")),
+) -> ProductResponse:
+    """Áp dụng giảm giá theo hạn dùng / Flash Sale / thủ công và ghi PriceHistory."""
+    return await catalog_service.set_product_sale(session, product_id, payload, actor)
+
+
+@router.delete(
+    "/products/{product_id}/sale",
+    response_model=ProductResponse,
+    summary="Kết thúc sớm khuyến mãi trên sản phẩm (Chỉ Manager, Admin)",
+)
+async def clear_product_sale(
+    product_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    actor: Actor = Depends(require_roles("MANAGER", "ADMIN")),
+) -> ProductResponse:
+    return await catalog_service.clear_product_sale(session, product_id, actor)
 
 
 # =============================================================================

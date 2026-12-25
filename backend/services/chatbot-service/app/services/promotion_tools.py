@@ -107,10 +107,46 @@ class PromotionTools:
                 summary["eligible_tiers"] = [str(t) for t in tiers]
             promotions.append(summary)
 
+        sale_products: list[dict[str, Any]] = []
+        try:
+            cat_raw = await self.http.get(
+                "CATALOG",
+                f"{settings.CATALOG_SERVICE_URL}/api/v1/catalog/products",
+                {"status": "ACTIVE", "on_sale": "true", "size": 15},
+            )
+            cat_items = (
+                rows(cat_raw.get("items"))
+                if isinstance(cat_raw, dict)
+                else rows(cat_raw)
+            )
+            for prod in cat_items[:15]:
+                orig = Decimal(str(prod.get("price") or "0"))
+                eff = Decimal(str(prod.get("effective_price") or orig))
+                disc_pct = (
+                    int(round((orig - eff) * 100 / orig))
+                    if orig > 0 and eff < orig
+                    else 0
+                )
+                sale_products.append(
+                    {
+                        "name": prod.get("name"),
+                        "sku": prod.get("sku"),
+                        "unit": prod.get("unit"),
+                        "original_price": str(orig),
+                        "sale_price": str(eff),
+                        "discount_percent": disc_pct,
+                        "sale_type": prod.get("sale_type"),
+                        "sale_ends_at": prod.get("sale_ends_at"),
+                    }
+                )
+        except Exception:
+            sale_products = []
+
         return {
             "channel": channel.upper(),
             "total": len(promotions),
             "promotions": promotions,
+            "sale_products": sale_products,
             "note": (
                 "Khách có thể xem đầy đủ & bấm Lưu mã tại trang Ưu đãi (/promotions), "
                 "hoặc áp dụng trực tiếp tại bước Thanh toán (/shop?view=checkout)."

@@ -84,7 +84,7 @@ export class PosComponent implements OnInit, OnDestroy {
 
   subtotal = computed(() =>
     this.cart().reduce(
-      (sum, item) => sum + Math.round(item.quantity * Number(item.product.price)),
+      (sum, item) => sum + Math.round(item.quantity * Number(item.product.effective_price || item.product.price)),
       0
     )
   );
@@ -329,7 +329,7 @@ export class PosComponent implements OnInit, OnDestroy {
   }
 
   getLineTotal(item: PosCartItem): number {
-    return Math.round(item.quantity * Number(item.product.price));
+    return Math.round(item.quantity * Number(item.product.effective_price || item.product.price));
   }
 
   setExactCash(): void {

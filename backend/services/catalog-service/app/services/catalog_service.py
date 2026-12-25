@@ -12,6 +12,7 @@ Nhiệm vụ: Xử lý toàn bộ logic nghiệp vụ của Catalog Service (FR-
             trong cùng một transaction duy nhất.
 """
 
+from datetime import datetime, timezone
 import math
 from pathlib import Path
 import re
@@ -36,6 +37,7 @@ from app.schemas.catalog import (
     PriceUpdateRequest,
     ProductCreate,
     ProductResponse,
+    ProductSaleRequest,
     ProductUpdate,
 )
 
@@ -55,11 +57,41 @@ def quantize_money(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def compute_sale_state(
+    product: Product, now: Optional[datetime] = None
+) -> tuple[bool, Decimal]:
+    """Trả về `(is_on_sale, effective_price)` tại thời điểm `now` (UTC)."""
+    ref = _as_utc(now) or datetime.now(timezone.utc)
+    starts_at = _as_utc(product.sale_starts_at)
+    ends_at = _as_utc(product.sale_ends_at)
+    base_price = quantize_money(product.price)
+    if (
+        product.sale_price is not None
+        and starts_at is not None
+        and ends_at is not None
+        and starts_at <= ref < ends_at
+        and quantize_money(product.sale_price) < base_price
+    ):
+        return True, quantize_money(product.sale_price)
+    return False, base_price
+
+
 def to_product_response(product: Product) -> ProductResponse:
-    """Chuyển đổi ORM `Product` sang DTO `ProductResponse` kèm `category_name`."""
+    """Chuyển đổi ORM `Product` sang DTO `ProductResponse` kèm `category_name` và giá sale hiệu lực."""
     resp = ProductResponse.model_validate(product)
     if product.category:
         resp.category_name = product.category.name
+    is_on_sale, effective_price = compute_sale_state(product)
+    resp.is_on_sale = is_on_sale
+    resp.effective_price = effective_price
     return resp
 
 
@@ -184,6 +216,7 @@ async def list_products(
     max_price: Optional[Decimal] = None,
     sort_by: Optional[str] = None,
     status: Optional[str] = None,
+    on_sale: Optional[bool] = None,
 ) -> PaginatedProductsResponse:
     """Tìm kiếm, lọc và phân trang danh sách sản phẩm (FR-B01)."""
     repo = ProductRepository(session)
@@ -196,6 +229,7 @@ async def list_products(
         max_price=max_price,
         sort_by=sort_by,
         status=status,
+        on_sale=on_sale,
     )
     pages = math.ceil(total / size) if total > 0 else 1
     return PaginatedProductsResponse(
@@ -367,6 +401,113 @@ async def deactivate_product(
         )
 
     product.status = "INACTIVE"
+    await session.commit()
+    updated = await prod_repo.get_by_id(product.id)
+    return to_product_response(updated)  # type: ignore[arg-type]
+
+
+async def set_product_sale(
+    session: AsyncSession,
+    product_id: UUID,
+    payload: ProductSaleRequest,
+    actor: Actor,
+) -> ProductResponse:
+    """Thiết lập giá khuyến mãi có thời hạn (`EXPIRY_MARKDOWN`, `FLASH_SALE`, `MANUAL`)."""
+    prod_repo = ProductRepository(session)
+    product = await prod_repo.get_for_update(product_id)
+    if not product:
+        raise AppError(
+            status_code=404,
+            code="PRODUCT_NOT_FOUND",
+            message="Không tìm thấy sản phẩm cần áp dụng khuyến mãi.",
+        )
+
+    base_price = quantize_money(product.price)
+    if payload.sale_price is not None:
+        sale_price = quantize_money(payload.sale_price)
+    elif payload.discount_percent is not None:
+        factor = (Decimal("100") - Decimal(payload.discount_percent)) / Decimal("100")
+        sale_price = quantize_money(base_price * factor)
+    else:
+        raise AppError(
+            status_code=422,
+            code="SALE_PRICE_REQUIRED",
+            message="Cần cung cấp sale_price hoặc discount_percent.",
+        )
+
+    if sale_price < Decimal("0.00") or sale_price >= base_price:
+        raise AppError(
+            status_code=422,
+            code="INVALID_SALE_PRICE",
+            message="Giá khuyến mãi phải >= 0 và nhỏ hơn giá gốc hiện hành.",
+            details={"price": f"{base_price:.2f}", "sale_price": f"{sale_price:.2f}"},
+        )
+
+    now = datetime.now(timezone.utc)
+    starts_at = _as_utc(payload.starts_at) or now
+    ends_at = _as_utc(payload.ends_at)
+    assert ends_at is not None
+    if ends_at <= starts_at:
+        raise AppError(
+            status_code=422,
+            code="INVALID_SALE_WINDOW",
+            message="Thời gian kết thúc sale phải sau thời gian bắt đầu.",
+        )
+
+    product.sale_price = sale_price
+    product.sale_starts_at = starts_at
+    product.sale_ends_at = ends_at
+    product.sale_type = payload.sale_type
+    product.sale_reason = (payload.reason or "").strip() or None
+
+    reason_text = product.sale_reason or f"Áp dụng {payload.sale_type}"
+    await prod_repo.add_price_history(
+        PriceHistory(
+            product_id=product.id,
+            old_price=base_price,
+            new_price=sale_price,
+            changed_by_user_id=actor.id,
+            reason=f"[{payload.sale_type}] {reason_text}",
+        )
+    )
+    await session.commit()
+    updated = await prod_repo.get_by_id(product.id)
+    return to_product_response(updated)  # type: ignore[arg-type]
+
+
+async def clear_product_sale(
+    session: AsyncSession,
+    product_id: UUID,
+    actor: Actor,
+) -> ProductResponse:
+    """Kết thúc sớm hoặc gỡ bỏ khuyến mãi trên sản phẩm."""
+    prod_repo = ProductRepository(session)
+    product = await prod_repo.get_for_update(product_id)
+    if not product:
+        raise AppError(
+            status_code=404,
+            code="PRODUCT_NOT_FOUND",
+            message="Không tìm thấy sản phẩm.",
+        )
+
+    was_on_sale, prev_effective = compute_sale_state(product)
+    prev_type = product.sale_type
+    product.sale_price = None
+    product.sale_starts_at = None
+    product.sale_ends_at = None
+    product.sale_type = None
+    product.sale_reason = None
+
+    if was_on_sale:
+        await prod_repo.add_price_history(
+            PriceHistory(
+                product_id=product.id,
+                old_price=prev_effective,
+                new_price=quantize_money(product.price),
+                changed_by_user_id=actor.id,
+                reason=f"Kết thúc khuyến mãi ({prev_type or 'SALE'})",
+            )
+        )
     await session.commit()
     updated = await prod_repo.get_by_id(product.id)
     return to_product_response(updated)  # type: ignore[arg-type]

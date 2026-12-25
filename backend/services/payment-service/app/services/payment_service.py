@@ -33,7 +33,10 @@ from app.schemas.payment import (
     PaymentListResponse,
     PaymentResponse,
     PaymentSummaryResponse,
+    RefundAdminItemResponse,
+    RefundCompleteRequest,
     RefundCreateRequest,
+    RefundListResponse,
     RefundResponse,
     SePayWebhookPayload,
 )
@@ -153,7 +156,7 @@ class OrderServiceClient:
         paid_at: datetime,
         performed_by_user_id: Optional[UUID],
         request_id: Optional[str] = None,
-    ) -> None:
+    ) -> Dict[str, Any]:
         url = f"{self.base_url}/api/v1/orders/internal/{order_id}/mark-paid"
         payload = {
             "payment_id": str(payment_id),
@@ -165,7 +168,7 @@ class OrderServiceClient:
                 str(performed_by_user_id) if performed_by_user_id else None
             ),
         }
-        await self._post_internal(url, payload, request_id=request_id)
+        return await self._post_internal(url, payload, request_id=request_id)
 
     async def mark_failed(
         self,
@@ -210,7 +213,7 @@ class OrderServiceClient:
         url: str,
         payload: Dict[str, Any],
         request_id: Optional[str] = None,
-    ) -> None:
+    ) -> Dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.post(
@@ -246,6 +249,11 @@ class OrderServiceClient:
                 ),
                 details=detail_body if isinstance(detail_body, dict) else {},
             )
+        try:
+            body = resp.json()
+            return body if isinstance(body, dict) else {}
+        except ValueError:
+            return {}
 
 
 class PaymentService:
@@ -328,6 +336,22 @@ class PaymentService:
                     "payment_status": order_data.get("payment_status"),
                 },
             )
+
+        raw_deadline = order_data.get("payment_deadline_at")
+        if raw_deadline:
+            try:
+                deadline = datetime.fromisoformat(str(raw_deadline).replace("Z", "+00:00"))
+                if deadline.tzinfo is None:
+                    deadline = deadline.replace(tzinfo=timezone.utc)
+                if _utc_now() > deadline:
+                    raise AppError(
+                        status_code=409,
+                        code="PAYMENT_WINDOW_CLOSED",
+                        message="Đã hết thời gian thanh toán 15 phút cho đơn hàng này.",
+                        details={"payment_deadline_at": raw_deadline},
+                    )
+            except ValueError:
+                pass
 
         already_paid = await self.repo.get_succeeded_by_order_id(payload.order_id)
         if already_paid:
@@ -466,7 +490,7 @@ class PaymentService:
             )
         )
 
-        await self.order_client.mark_paid(
+        order_resp = await self.order_client.mark_paid(
             order_id=payment.order_id,
             payment_id=payment.id,
             amount=payment.amount,
@@ -476,151 +500,93 @@ class PaymentService:
             performed_by_user_id=actor.id,
             request_id=request_id,
         )
+        await self._handle_late_payment_refund_if_needed(
+            payment=payment,
+            order_resp=order_resp,
+            now=now,
+            actor_id=actor.id,
+            request_id=request_id,
+        )
 
+        pid = payment.id
         await self.session.commit()
-        refreshed = await self.repo.get_by_id(payment.id)
+        self.session.expire_all()
+        refreshed = await self.repo.get_by_id(pid)
         return to_payment_response(refreshed)  # type: ignore[arg-type]
 
-    @staticmethod
-    def verify_sepay_signature(
-        raw_body: bytes,
-        signature_header: Optional[str],
-        timestamp_header: Optional[str],
-    ) -> None:
-        """Xác thực chữ ký `X-SePay-Signature` (HMAC-SHA256) từ SePay webhook."""
-        secret = (settings.SEPAY_WEBHOOK_SECRET or "").strip()
-        if not secret:
-            raise AppError(
-                status_code=503,
-                code="SEPAY_NOT_CONFIGURED",
-                message="Chưa cấu hình SEPAY_WEBHOOK_SECRET trên Payment Service.",
-            )
-        if not signature_header:
-            raise AppError(
-                status_code=401,
-                code="INVALID_WEBHOOK_SIGNATURE",
-                message="Thiếu header X-SePay-Signature.",
-            )
-
-        try:
-            raw_body_str = raw_body.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise AppError(
-                status_code=400,
-                code="INVALID_PAYLOAD",
-                message="Body webhook không hợp lệ (UTF-8).",
-            ) from exc
-
-        if timestamp_header:
-            try:
-                req_ts = int(timestamp_header)
-            except ValueError as exc:
-                raise AppError(
-                    status_code=400,
-                    code="INVALID_WEBHOOK_TIMESTAMP",
-                    message="X-SePay-Timestamp không hợp lệ.",
-                ) from exc
-            if abs(int(time.time()) - req_ts) > 300:
-                raise AppError(
-                    status_code=401,
-                    code="EXPIRED_WEBHOOK_SIGNATURE",
-                    message="Chữ ký webhook SePay đã hết hạn.",
-                )
-            signed_message = f"{timestamp_header}.{raw_body_str}"
-        else:
-            signed_message = raw_body_str
-
-        computed_hash = hmac.new(
-            secret.encode("utf-8"),
-            signed_message.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        expected_with_prefix = f"sha256={computed_hash}"
-        if not (
-            hmac.compare_digest(expected_with_prefix, signature_header)
-            or hmac.compare_digest(computed_hash, signature_header)
-        ):
-            raise AppError(
-                status_code=401,
-                code="INVALID_WEBHOOK_SIGNATURE",
-                message="Chữ ký webhook SePay không hợp lệ.",
-            )
-
-    async def process_sepay_webhook(
+    async def _handle_late_payment_refund_if_needed(
         self,
-        payload: SePayWebhookPayload,
         *,
+        payment: Payment,
+        order_resp: Optional[Dict[str, Any]],
+        now: datetime,
+        actor_id: Optional[UUID],
         request_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Xử lý webhook biến động số dư từ SePay và tự động gạch nợ đơn hàng."""
-        if payload.transferType != "in":
-            return {"success": True, "ignored": True, "reason": "OUTGOING_TRANSFER"}
+    ) -> None:
+        """
+        Nếu Order Service trả `late_payment.resolution == 'REFUND_REQUIRED'`:
+        - Vẫn giữ `payment.status = 'SUCCEEDED'` (tiền thật đã vào).
+        - Tạo bản ghi `Refund` idempotent (`late-refund-{payment.id}`):
+          + `VNPAY_MOCK`/`MOMO_MOCK`: tự động hoàn (`SUCCEEDED`), đổi `payment.status = 'REFUNDED'`, gọi `mark_refunded`.
+          + `BANK_QR`/`CASH`: tạo `Refund(status='PENDING')` để Manager xác nhận sau khi chuyển trả.
+        """
+        late = (order_resp or {}).get("late_payment") if isinstance(order_resp, dict) else None
+        if not isinstance(late, dict) or late.get("resolution") != "REFUND_REQUIRED":
+            return
 
-        provider_event_id = f"sepay:{payload.id}"
-        existing_event = await self.repo.get_event_by_provider_event_id(
-            provider_event_id
-        )
-        if existing_event:
-            return {
-                "success": True,
-                "duplicate": True,
-                "payment_id": str(existing_event.payment_id),
-            }
+        refund_idem = f"late-refund-{payment.id}"
+        existing_refund = await self.repo.get_refund_by_idempotency_key(refund_idem)
+        if existing_refund is not None:
+            return
 
-        search_text = " ".join(
-            part for part in (payload.code, payload.content, payload.description) if part
+        reason = "Thanh toán đến muộn – đơn đã hết hạn/hết hàng."
+        is_mock = payment.method in ("VNPAY_MOCK", "MOMO_MOCK")
+        refund = Refund(
+            payment_id=payment.id,
+            amount=payment.amount,
+            status="SUCCEEDED" if is_mock else "PENDING",
+            idempotency_key=refund_idem,
+            reason=reason,
+            requested_by_user_id=actor_id,
+            refunded_at=now if is_mock else None,
         )
-        payment = await self.repo.find_pending_by_transfer_text(
-            search_text, for_update=True
-        )
-        if not payment:
-            logger.info(
-                "Bỏ qua webhook SePay id=%s: không khớp giao dịch PENDING nào (content=%r)",
-                payload.id,
-                payload.content,
-            )
-            return {"success": True, "ignored": True, "reason": "PAYMENT_NOT_FOUND"}
+        await self.repo.add_refund(refund)
 
-        received_amount = _quantize_money(payload.transferAmount)
-        if received_amount < payment.amount:
+        if is_mock:
+            payment.status = "REFUNDED"
+            payment.updated_at = now
             await self.repo.add_event(
                 PaymentEvent(
                     payment_id=payment.id,
-                    event_type="CALLBACK_RECEIVED",
-                    provider_event_id=provider_event_id,
+                    event_type="LATE_PAYMENT_REFUNDED",
                     raw_payload={
-                        **payload.model_dump(mode="json"),
-                        "ignored_reason": "UNDERPAID",
-                        "expected_amount": str(payment.amount),
-                        "received_amount": str(received_amount),
+                        "case_id": late.get("case_id"),
+                        "refund_id": str(refund.id),
+                        "reason": reason,
+                        "auto_mock": True,
                     },
                 )
             )
-            await self.session.commit()
-            return {
-                "success": True,
-                "ignored": True,
-                "reason": "UNDERPAID",
-                "payment_id": str(payment.id),
-            }
-
-        updated = await self.process_callback(
-            PaymentCallbackRequest(
-                payment_id=payment.id,
+            await self.order_client.mark_refunded(
                 order_id=payment.order_id,
-                provider_event_id=provider_event_id,
-                provider_transaction_id=payload.referenceCode or f"SEPAY-{payload.id}",
-                status="SUCCEEDED",
-                raw_payload=payload.model_dump(mode="json"),
-            ),
-            request_id=request_id,
-        )
-        return {
-            "success": True,
-            "payment_id": str(updated.id),
-            "order_id": str(updated.order_id),
-            "status": updated.status,
-        }
+                payment_id=payment.id,
+                refund_id=refund.id,
+                amount=payment.amount,
+                reason=reason,
+                request_id=request_id,
+            )
+        else:
+            await self.repo.add_event(
+                PaymentEvent(
+                    payment_id=payment.id,
+                    event_type="LATE_PAYMENT_REFUND_PENDING",
+                    raw_payload={
+                        "case_id": late.get("case_id"),
+                        "refund_id": str(refund.id),
+                        "reason": reason,
+                    },
+                )
+            )
 
     async def process_callback(
         self,
@@ -729,7 +695,7 @@ class PaymentService:
                 )
             )
 
-            await self.order_client.mark_paid(
+            order_resp = await self.order_client.mark_paid(
                 order_id=payment.order_id,
                 payment_id=payment.id,
                 amount=payment.amount,
@@ -737,6 +703,13 @@ class PaymentService:
                 provider_transaction_id=txn_id,
                 paid_at=now,
                 performed_by_user_id=None,
+                request_id=request_id,
+            )
+            await self._handle_late_payment_refund_if_needed(
+                payment=payment,
+                order_resp=order_resp,
+                now=now,
+                actor_id=None,
                 request_id=request_id,
             )
 
@@ -776,8 +749,10 @@ class PaymentService:
                 request_id=request_id,
             )
 
+        pid = payment.id
         await self.session.commit()
-        refreshed = await self.repo.get_by_id(payment.id)
+        self.session.expire_all()
+        refreshed = await self.repo.get_by_id(pid)
         return to_payment_response(refreshed)  # type: ignore[arg-type]
 
     @staticmethod
@@ -1009,6 +984,115 @@ class PaymentService:
                 refund_id=refund.id,
                 amount=refund_amount,
                 reason=payload.reason,
+                request_id=request_id,
+            )
+
+        await self.session.commit()
+        return RefundResponse.model_validate(refund)
+
+    async def list_refunds(
+        self,
+        *,
+        status: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> RefundListResponse:
+        rows, total = await self.repo.list_refunds(status=status, page=page, limit=limit)
+        items = [
+            RefundAdminItemResponse(
+                id=refund.id,
+                payment_id=refund.payment_id,
+                amount=refund.amount,
+                status=refund.status,
+                idempotency_key=refund.idempotency_key,
+                reason=refund.reason,
+                requested_by_user_id=refund.requested_by_user_id,
+                refunded_at=refund.refunded_at,
+                created_at=refund.created_at,
+                order_id=payment.order_id,
+                order_code=payment.order_code,
+                payment_method=payment.method,
+                payment_status=payment.status,
+            )
+            for refund, payment in rows
+        ]
+        pages = ceil(total / limit) if total > 0 and limit > 0 else 0
+        return RefundListResponse(
+            items=items, total=total, page=page, limit=limit, pages=pages
+        )
+
+    async def complete_pending_refund(
+        self,
+        refund_id: UUID,
+        payload: Optional[RefundCompleteRequest],
+        *,
+        actor: Actor,
+        request_id: Optional[str] = None,
+    ) -> RefundResponse:
+        refund = await self.repo.get_refund_by_id(refund_id, for_update=True)
+        if refund is None:
+            raise AppError(
+                status_code=404,
+                code="REFUND_NOT_FOUND",
+                message="Không tìm thấy yêu cầu hoàn tiền.",
+            )
+        if refund.status == "SUCCEEDED":
+            return RefundResponse.model_validate(refund)
+        if refund.status != "PENDING":
+            raise AppError(
+                status_code=409,
+                code="INVALID_REFUND_STATUS",
+                message=f"Yêu cầu hoàn tiền đang ở trạng thái {refund.status}, không thể xác nhận.",
+            )
+
+        payment = await self.repo.get_by_id(refund.payment_id, for_update=True)
+        if payment is None:
+            raise AppError(
+                status_code=404,
+                code="PAYMENT_NOT_FOUND",
+                message="Không tìm thấy giao dịch gốc của yêu cầu hoàn tiền.",
+            )
+
+        now = _utc_now()
+        refund.status = "SUCCEEDED"
+        refund.refunded_at = now
+        refund.requested_by_user_id = actor.id
+        bank_ref = (payload.bank_reference or "").strip() if payload else ""
+        note = (payload.note or "").strip() if payload else ""
+        extra_parts = []
+        if bank_ref:
+            extra_parts.append(f"Mã GD hoàn: {bank_ref}")
+        if note:
+            extra_parts.append(note)
+        if extra_parts:
+            refund.reason = f"{refund.reason} | {'; '.join(extra_parts)}"
+
+        await self.repo.add_event(
+            PaymentEvent(
+                payment_id=payment.id,
+                event_type="REFUND_COMPLETED",
+                raw_payload={
+                    "refund_id": str(refund.id),
+                    "amount": f"{refund.amount:.2f}",
+                    "bank_reference": bank_ref or None,
+                    "note": note or None,
+                    "confirmed_by": str(actor.id),
+                },
+            )
+        )
+
+        already_refunded = _quantize_money(
+            await self.repo.get_total_refunded_amount(payment.id)
+        )
+        if already_refunded >= _quantize_money(payment.amount):
+            payment.status = "REFUNDED"
+            payment.updated_at = now
+            await self.order_client.mark_refunded(
+                order_id=payment.order_id,
+                payment_id=payment.id,
+                refund_id=refund.id,
+                amount=refund.amount,
+                reason=refund.reason,
                 request_id=request_id,
             )
 

@@ -434,6 +434,33 @@
           ></textarea>
         </div>
 
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div class="form-group">
+            <label for="sup-lead-time" class="field-label">Thời gian giao (ngày)</label>
+            <input
+              id="sup-lead-time"
+              type="number"
+              min="0"
+              max="60"
+              name="formSupplierLeadTimeDays"
+              [(ngModel)]="formSupplierLeadTimeDays"
+              class="text-input"
+            />
+          </div>
+          <div class="form-group">
+            <label for="sup-cycle-days" class="field-label">Chu kỳ đặt hàng (ngày)</label>
+            <input
+              id="sup-cycle-days"
+              type="number"
+              min="1"
+              max="60"
+              name="formSupplierOrderCycleDays"
+              [(ngModel)]="formSupplierOrderCycleDays"
+              class="text-input"
+            />
+          </div>
+        </div>
+
         <label class="checkbox-row">
           <input
             type="checkbox"

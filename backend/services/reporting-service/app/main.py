@@ -24,9 +24,57 @@ from app.api.v1.sync import router as sync_router
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
 from app.db.session import AsyncSessionLocal, get_db
+from app.services.restock_service import RestockService
 from app.services.sync_service import SyncService
+from app.core.deps import Actor
+import httpx
 
 logger = logging.getLogger("reporting-service")
+
+
+async def _auto_markdown_loop() -> None:
+    """Tùy chọn tự động áp/gỡ giảm giá theo hạn dùng (chỉ chạy khi AUTO_MARKDOWN_ENABLED=True)."""
+    system_actor = Actor(
+        id=uuid4(),
+        role="ADMIN",
+    )
+    headers = {
+        "X-Internal-Key": settings.INTERNAL_API_KEY,
+        "X-User-Id": str(system_actor.id),
+        "X-User-Role": "ADMIN",
+    }
+    while True:
+        try:
+            await asyncio.sleep(settings.AUTO_MARKDOWN_INTERVAL_SECONDS)
+            async with AsyncSessionLocal() as session:
+                res = await RestockService(session).get_suggestions(actor=system_actor)
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                cat_base = f"{settings.CATALOG_SERVICE_URL.rstrip('/')}{settings.API_V1_STR}/catalog/products"
+                for item in res.items:
+                    md_action = next(
+                        (a for a in item.actions if a.type == "EXPIRY_MARKDOWN"), None
+                    )
+                    if md_action is not None:
+                        p = md_action.params
+                        await client.post(
+                            f"{cat_base}/{item.product_id}/sale",
+                            json={
+                                "discount_percent": str(p["discount_percent"]),
+                                "starts_at": p["starts_at"],
+                                "ends_at": p["ends_at"],
+                                "sale_type": "EXPIRY_MARKDOWN",
+                                "reason": p["reason"],
+                            },
+                            headers=headers,
+                        )
+                    elif item.is_on_sale and item.sale_type == "EXPIRY_MARKDOWN":
+                        await client.delete(
+                            f"{cat_base}/{item.product_id}/sale", headers=headers
+                        )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi auto-markdown loop: %s", exc)
 
 
 async def _ttl_cleanup_loop() -> None:
@@ -72,6 +120,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
     if settings.SCHEDULER_ENABLED:
         tasks.append(asyncio.create_task(_ttl_cleanup_loop()))
         tasks.append(asyncio.create_task(_sync_read_model_loop()))
+    if settings.AUTO_MARKDOWN_ENABLED:
+        tasks.append(asyncio.create_task(_auto_markdown_loop()))
     try:
         yield
     finally:

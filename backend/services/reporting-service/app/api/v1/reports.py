@@ -27,7 +27,9 @@ from app.schemas.report import (
     TopProductsResponse,
     WastageReportResponse,
 )
+from app.schemas.restock import RestockSuggestionsResponse
 from app.services.report_service import ReportService
+from app.services.restock_service import RestockService
 
 require_finance_reports = require_roles("MANAGER", "ADMIN")
 require_warehouse_or_manager_reports = require_roles("WAREHOUSE", "MANAGER", "ADMIN")
@@ -146,3 +148,31 @@ async def get_dashboard_report(
     """Trả về bộ chỉ số KPI tổng quan cửa hàng trực tiếp từ Read-Model."""
     service = ReportService(session)
     return await service.get_dashboard(actor=actor)
+
+
+@router.get(
+    "/restock-suggestions",
+    response_model=RestockSuggestionsResponse,
+    summary="Gợi ý số lượng nhập hàng & đề xuất kích cầu (FAST/SLOW/MARKDOWN)",
+)
+async def get_restock_suggestions(
+    lookback_days: int = Query(default=14, ge=3, le=60),
+    safety_days: int = Query(default=1, ge=0, le=14),
+    category_id: Optional[str] = Query(default=None),
+    classification: Optional[str] = Query(
+        default=None, description="FAST | NORMAL | SLOW | NO_DATA | MARKDOWN"
+    ),
+    actor: Actor = Depends(require_warehouse_or_manager_reports),
+    session: AsyncSession = Depends(get_db),
+) -> RestockSuggestionsResponse:
+    from uuid import UUID
+
+    parsed_cat = UUID(category_id) if category_id else None
+    service = RestockService(session)
+    return await service.get_suggestions(
+        actor=actor,
+        lookback_days=lookback_days,
+        safety_days=safety_days,
+        category_id=parsed_cat,
+        classification_filter=classification,
+    )

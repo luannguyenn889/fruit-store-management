@@ -15,6 +15,7 @@ from typing import Optional
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -204,3 +205,76 @@ class SyncCheckpoint(Base):
         String(20), nullable=False, default="IDLE", server_default=text("'IDLE'")
     )
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class ProductDim(Base):
+    """Bảng `product_dim`: Dimension sản phẩm đồng bộ từ Catalog + lô nhập gần nhất của Inventory."""
+
+    __tablename__ = "product_dim"
+
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True
+    )
+    category_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=True, index=True
+    )
+    sku: Mapped[str] = mapped_column(String(50), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    unit: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="kg", server_default=text("'kg'")
+    )
+    status: Mapped[str] = mapped_column(
+        String(25), nullable=False, default="ACTIVE", server_default=text("'ACTIVE'")
+    )
+    price: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00"), server_default=text("0")
+    )
+    effective_price: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00"), server_default=text("0")
+    )
+    is_on_sale: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
+    sale_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    shelf_life_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=7, server_default=text("7")
+    )
+    last_supplier_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=True
+    )
+    last_unit_cost: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00"), server_default=text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class InboundSummary(Base):
+    """Bảng `inbound_summary`: Tổng hợp lượng hàng nhập (movement IN) theo ngày và sản phẩm."""
+
+    __tablename__ = "inbound_summary"
+    __table_args__ = (
+        CheckConstraint("received_quantity >= 0", name="chk_inbound_qty_nonneg"),
+        Index("idx_inbound_summary_date", "report_date"),
+    )
+
+    report_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True
+    )
+    supplier_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=True
+    )
+    received_quantity: Mapped[Decimal] = mapped_column(
+        Numeric(10, 3), nullable=False, default=Decimal("0.000"), server_default=text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

@@ -79,6 +79,26 @@ export interface PaymentCallbackPayload {
   provider_event_id?: string;
 }
 
+export interface RefundAdminItem extends RefundRecord {
+  order_id: string;
+  order_code: string;
+  payment_method: string;
+  payment_status: string;
+}
+
+export interface RefundListResponse {
+  items: RefundAdminItem[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+export interface RefundCompletePayload {
+  bank_reference?: string;
+  note?: string;
+}
+
 export interface RefundCreatePayload {
   amount: string;
   reason: string;
@@ -180,6 +200,32 @@ export class PaymentService {
       `${this.apiUrl}/${paymentId}/refund`,
       { ...payload, idempotency_key: idempotencyKey },
       { headers }
+    );
+  }
+
+  listRefunds(filters: {
+    status?: string;
+    page?: number;
+    limit?: number;
+  } = {}): Observable<RefundListResponse> {
+    let params = new HttpParams()
+      .set('page', String(filters.page ?? 1))
+      .set('limit', String(filters.limit ?? 20));
+    if (filters.status) params = params.set('status', filters.status);
+    return this.http.get<RefundListResponse>(`${this.apiUrl}/refunds`, {
+      headers: this.authService.getAuthHeaders(),
+      params
+    });
+  }
+
+  completePendingRefund(
+    refundId: string,
+    payload: RefundCompletePayload = {}
+  ): Observable<RefundRecord> {
+    return this.http.post<RefundRecord>(
+      `${this.apiUrl}/refunds/${refundId}/complete`,
+      payload,
+      { headers: this.authService.getAuthHeaders() }
     );
   }
 }

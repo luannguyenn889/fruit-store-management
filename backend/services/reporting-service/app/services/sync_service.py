@@ -446,6 +446,85 @@ class SyncService:
             )
         await self.repo.upsert_wastage_summary(wastage_rows)
 
+        # Đồng bộ InboundSummary từ movement IN
+        inbound_agg: Dict[Tuple[date, str], Dict[str, Any]] = {}
+        for mv in movements:
+            if mv.get("movement_type") != "IN":
+                continue
+            lot = lot_by_id.get(str(mv.get("lot_id")))
+            if not lot:
+                continue
+            pid_str = str(lot["product_id"])
+            r_date = _to_local_date(mv.get("created_at"), self.tz)
+            qty = abs(Decimal(str(mv.get("quantity_change", "0"))))
+            sup_raw = lot.get("supplier_id")
+            sup_uuid = UUID(str(sup_raw)) if sup_raw else None
+            key = (r_date, pid_str)
+            bucket = inbound_agg.setdefault(
+                key,
+                {
+                    "report_date": r_date,
+                    "product_id": UUID(pid_str),
+                    "supplier_id": sup_uuid,
+                    "received_quantity": Decimal("0"),
+                    "updated_at": synced_at,
+                },
+            )
+            bucket["received_quantity"] += qty
+            if sup_uuid is not None:
+                bucket["supplier_id"] = sup_uuid
+
+        inbound_rows = [
+            {**row, "received_quantity": _q3(row["received_quantity"])}
+            for row in inbound_agg.values()
+        ]
+        if inbound_rows:
+            await self.repo.upsert_inbound_summary(inbound_rows)
+
+        # Đồng bộ ProductDim từ catalog_map + lô nhập mới nhất
+        latest_lot_by_product: Dict[str, Dict[str, Any]] = {}
+        for lot in lots:
+            pid_str = str(lot["product_id"])
+            prev = latest_lot_by_product.get(pid_str)
+            key_cur = (str(lot.get("received_date") or ""), str(lot.get("created_at") or ""))
+            if prev is None:
+                latest_lot_by_product[pid_str] = lot
+            else:
+                key_prev = (
+                    str(prev.get("received_date") or ""),
+                    str(prev.get("created_at") or ""),
+                )
+                if key_cur >= key_prev:
+                    latest_lot_by_product[pid_str] = lot
+
+        dim_rows: List[Dict[str, Any]] = []
+        for pid_str, pdata in catalog_map.items():
+            latest_lot = latest_lot_by_product.get(pid_str, {})
+            sup_raw = latest_lot.get("supplier_id")
+            cat_raw = pdata.get("category_id")
+            price_val = Decimal(str(pdata.get("price") or "0"))
+            eff_val = Decimal(str(pdata.get("effective_price") or price_val))
+            dim_rows.append(
+                {
+                    "product_id": UUID(pid_str),
+                    "category_id": UUID(str(cat_raw)) if cat_raw else None,
+                    "sku": str(pdata.get("sku") or "")[:50],
+                    "name": str(pdata.get("name") or f"Sản phẩm {pid_str[:8]}")[:200],
+                    "unit": str(pdata.get("unit") or "kg")[:20],
+                    "status": str(pdata.get("status") or "ACTIVE")[:25],
+                    "price": _q2(price_val),
+                    "effective_price": _q2(eff_val),
+                    "is_on_sale": bool(pdata.get("is_on_sale", False)),
+                    "sale_type": pdata.get("sale_type"),
+                    "shelf_life_days": int(pdata.get("default_shelf_life_days") or 7),
+                    "last_supplier_id": UUID(str(sup_raw)) if sup_raw else None,
+                    "last_unit_cost": _q2(Decimal(str(latest_lot.get("unit_cost") or "0"))),
+                    "updated_at": synced_at,
+                }
+            )
+        if dim_rows:
+            await self.repo.upsert_product_dims(dim_rows)
+
         avg_cost = {
             pid: (sum(costs) / Decimal(len(costs)))
             for pid, costs in cost_acc.items()
@@ -496,7 +575,7 @@ class SyncService:
             if status in CANCELLED_ORDER_STATUSES:
                 daily["cancelled_orders"] += 1
 
-            is_paid_order = (
+            is_paid_order = status not in CANCELLED_ORDER_STATUSES and (
                 status in PAID_ORDER_STATUSES
                 or payment_status in ("PAID", "REFUNDED")
             )

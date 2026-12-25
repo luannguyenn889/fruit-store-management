@@ -87,6 +87,8 @@ export class ProcurementComponent implements OnInit {
   formSupplierName = '';
   formSupplierPhone = '';
   formSupplierAddress = '';
+  formSupplierLeadTimeDays = 1;
+  formSupplierOrderCycleDays = 2;
   formSupplierActive = true;
 
   // ===========================================================================
@@ -221,6 +223,8 @@ export class ProcurementComponent implements OnInit {
     this.formSupplierName = supplier.name;
     this.formSupplierPhone = supplier.phone || '';
     this.formSupplierAddress = supplier.address || '';
+    this.formSupplierLeadTimeDays = supplier.lead_time_days ?? 1;
+    this.formSupplierOrderCycleDays = supplier.order_cycle_days ?? 2;
     this.formSupplierActive = supplier.is_active;
     this.showSupplierModal.set(true);
   }
@@ -252,6 +256,8 @@ export class ProcurementComponent implements OnInit {
           name: cleanName,
           phone: this.formSupplierPhone.trim() || undefined,
           address: this.formSupplierAddress.trim() || undefined,
+          lead_time_days: Math.max(0, Number(this.formSupplierLeadTimeDays) || 1),
+          order_cycle_days: Math.max(1, Number(this.formSupplierOrderCycleDays) || 2),
           is_active: this.formSupplierActive
         })
         .subscribe({
@@ -274,6 +280,8 @@ export class ProcurementComponent implements OnInit {
           name: cleanName,
           phone: this.formSupplierPhone.trim() || undefined,
           address: this.formSupplierAddress.trim() || undefined,
+          lead_time_days: Math.max(0, Number(this.formSupplierLeadTimeDays) || 1),
+          order_cycle_days: Math.max(1, Number(this.formSupplierOrderCycleDays) || 2),
           is_active: this.formSupplierActive
         })
         .subscribe({

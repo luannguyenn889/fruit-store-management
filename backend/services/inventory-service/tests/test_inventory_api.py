@@ -413,7 +413,7 @@ async def test_5_8_expire_overdue_reservations_restores_stock():
     )
 
     class _ExpireRepo:
-        async def get_overdue_reservations(self, _now):
+        async def get_overdue_reservations(self, _now, limit=100):
             return [overdue_res]
 
         async def get_by_id(self, lid, for_update: bool = False):

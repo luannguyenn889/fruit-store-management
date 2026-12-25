@@ -227,7 +227,7 @@ class LotRepository:
         return result.scalar_one_or_none()
 
     async def get_overdue_reservations(
-        self, current_time: datetime
+        self, current_time: datetime, limit: int = 100
     ) -> List[Reservation]:
         stmt = (
             select(Reservation)
@@ -240,7 +240,13 @@ class LotRepository:
                     Reservation.expires_at <= current_time,
                 )
             )
+            .order_by(Reservation.expires_at.asc())
+            .limit(limit)
         )
+        bind = self.session.bind
+        dialect_name = bind.dialect.name if bind else ""
+        if "sqlite" not in dialect_name.lower():
+            stmt = stmt.with_for_update(skip_locked=True, of=Reservation)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

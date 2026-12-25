@@ -163,6 +163,13 @@ class ProductResponse(BaseModel):
     slug: str
     unit: ProductUnitType
     price: MoneyDecimal
+    sale_price: Optional[MoneyDecimal] = None
+    sale_starts_at: Optional[datetime] = None
+    sale_ends_at: Optional[datetime] = None
+    sale_type: Optional[Literal["EXPIRY_MARKDOWN", "FLASH_SALE", "MANUAL"]] = None
+    sale_reason: Optional[str] = None
+    effective_price: Optional[MoneyDecimal] = None
+    is_on_sale: bool = False
     origin: Optional[str] = None
     default_shelf_life_days: int
     storage_condition: StorageConditionType
@@ -173,6 +180,21 @@ class ProductResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProductSaleRequest(BaseModel):
+    """Schema thiết lập giá khuyến mãi có thời hạn (`POST /products/{id}/sale`)."""
+
+    sale_price: Optional[Decimal] = Field(
+        default=None, ge=Decimal("0.00"), max_digits=14, decimal_places=2
+    )
+    discount_percent: Optional[Decimal] = Field(
+        default=None, gt=Decimal("0"), lt=Decimal("100")
+    )
+    starts_at: Optional[datetime] = None
+    ends_at: datetime
+    sale_type: Literal["EXPIRY_MARKDOWN", "FLASH_SALE", "MANUAL"] = "MANUAL"
+    reason: Optional[str] = Field(default=None, max_length=255)
 
 
 class PaginatedProductsResponse(BaseModel):

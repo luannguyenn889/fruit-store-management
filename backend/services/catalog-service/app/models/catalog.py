@@ -78,6 +78,14 @@ class Product(Base):
         CheckConstraint("unit IN ('kg', 'hop', 'qua')", name="ck_products_unit"),
         CheckConstraint("price >= 0", name="ck_products_price_nonneg"),
         CheckConstraint(
+            "sale_price IS NULL OR (sale_price >= 0 AND sale_price < price)",
+            name="ck_products_sale_price_valid",
+        ),
+        CheckConstraint(
+            "sale_type IS NULL OR sale_type IN ('EXPIRY_MARKDOWN', 'FLASH_SALE', 'MANUAL')",
+            name="ck_products_sale_type",
+        ),
+        CheckConstraint(
             "default_shelf_life_days > 0",
             name="ck_products_shelf_life_pos",
         ),
@@ -113,6 +121,17 @@ class Product(Base):
     price: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), nullable=False
     )
+    sale_price: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(14, 2), nullable=True
+    )
+    sale_starts_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sale_ends_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sale_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    sale_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     origin: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     default_shelf_life_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=7

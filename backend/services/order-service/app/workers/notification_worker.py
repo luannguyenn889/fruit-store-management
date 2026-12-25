@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.email import send_payment_receipt_email
+from app.core.email import send_notification_email, send_payment_receipt_email
 from app.models.notification import Notification, NotificationOutbox
 
 logger = logging.getLogger("order-service.notification-worker")
@@ -45,10 +45,25 @@ def _fmt_vnd(value: object) -> str:
     return f"{int(round(amount)):,}".replace(",", ".") + " đ"
 
 
-def _build_in_app_copy(payload: dict) -> tuple[str, str]:
+def _build_in_app_copy(event_type: str, payload: dict) -> tuple[str, str]:
     order_code = str(payload.get("order_code") or "")
     amount_text = _fmt_vnd(payload.get("amount") or payload.get("total_amount"))
     points_earned = int(payload.get("points_earned") or 0)
+    if event_type == "LATE_PAYMENT_RESTORED":
+        title = f"Đã khôi phục đơn {order_code}"
+        message = (
+            f"Đã ghi nhận {amount_text} cho đơn {order_code} sau thời gian đếm ngược. "
+            f"Đơn hàng đã được giữ lại hàng và chuyển sang Đã thanh toán."
+        )
+        return title, message
+    if event_type == "LATE_PAYMENT_REFUND":
+        reason = str(payload.get("reason") or "Đơn đã hết hạn hoặc hết tồn kho.")
+        title = f"Yêu cầu hoàn tiền đơn {order_code}"
+        message = (
+            f"Đã ghi nhận {amount_text} cho đơn {order_code} nhưng không thể khôi phục ({reason}). "
+            f"Chúng tôi sẽ hoàn lại tiền trong vòng 24 giờ."
+        )
+        return title, message
     title = f"Thanh toán thành công đơn {order_code}"
     if points_earned > 0:
         message = (
@@ -125,7 +140,7 @@ async def process_pending_outbox_batch(
                 else:
                     raw_uid = payload.get("customer_user_id")
                     user_uuid = UUID(str(raw_uid)) if raw_uid else None
-                    title, message = _build_in_app_copy(payload)
+                    title, message = _build_in_app_copy(row.event_type, payload)
                     try:
                         async with session.begin_nested():
                             session.add(
@@ -156,7 +171,12 @@ async def process_pending_outbox_batch(
                     row.processed_at = _utc_now()
                     stats["sent"] += 1
             elif row.channel == "EMAIL":
-                sent = await asyncio.to_thread(send_payment_receipt_email, payload)
+                if row.event_type == "PAYMENT_SUCCEEDED":
+                    sent = await asyncio.to_thread(send_payment_receipt_email, payload)
+                else:
+                    sent = await asyncio.to_thread(
+                        send_notification_email, row.event_type, payload
+                    )
                 if sent:
                     row.status = "SENT"
                     row.last_error = None

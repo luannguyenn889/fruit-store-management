@@ -41,6 +41,17 @@ class ReportingSettings(BaseSettings):
     SCHEDULER_SYNC_INTERVAL_SECONDS: int = 300
     EXPIRING_SOON_DAYS: int = 3
 
+    # Tham số gợi ý nhập hàng & kích cầu (Task 7)
+    RESTOCK_DEFAULT_LOOKBACK_DAYS: int = 14
+    RESTOCK_DEFAULT_SAFETY_DAYS: int = 1
+    RESTOCK_DEFAULT_LEAD_TIME_DAYS: int = 1
+    RESTOCK_DEFAULT_CYCLE_DAYS: int = 2
+    RESTOCK_FAST_WASTAGE_MAX: float = 0.05
+    RESTOCK_SLOW_WASTAGE_MIN: float = 0.12
+    RESTOCK_SPOIL_CAP_RATIO: float = 0.70
+    AUTO_MARKDOWN_ENABLED: bool = False
+    AUTO_MARKDOWN_INTERVAL_SECONDS: int = 3600
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

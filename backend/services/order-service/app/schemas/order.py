@@ -398,14 +398,25 @@ class OrderSummaryResponse(BaseModel):
     created_by_staff_id: Optional[UUID] = None
     created_at: datetime
     updated_at: datetime
+    late_payment: Optional["LatePaymentInfo"] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class LatePaymentInfo(BaseModel):
+    """Thông tin xử lý đối soát thanh toán đến muộn đính kèm trên đơn."""
+
+    case_id: UUID
+    resolution: str
+    status: str
+    details: Optional[dict] = None
 
 
 class OrderDetailResponse(OrderSummaryResponse):
     """Thông tin chi tiết đầy đủ một đơn hàng kèm dòng hàng snapshot và lịch sử trạng thái."""
 
     payment_deadline_at: Optional[datetime] = None
+    payment_grace_until: Optional[datetime] = None
     items: List[OrderItemResponse] = Field(default_factory=list)
     status_history: List[OrderStatusHistoryResponse] = Field(default_factory=list)
 
@@ -575,3 +586,83 @@ class OrderLimitSettingsUpdate(BaseModel):
                 "Trần đơn hàng online cho khách VIP/GOLD phải lớn hơn hoặc bằng trần khách thường."
             )
         return self
+
+
+# =============================================================================
+# 5. SCHEMAS ĐỐI SOÁT THANH TOÁN ĐẾN MUỘN & ĐẶT LẠI ĐƠN (RECONCILIATION & REORDER)
+# =============================================================================
+class ReconciliationCaseResponse(BaseModel):
+    """Hồ sơ đối soát thanh toán đến muộn."""
+
+    id: UUID
+    order_id: UUID
+    order_code: Optional[str] = None
+    payment_id: UUID
+    amount: Decimal = Field(..., max_digits=14, decimal_places=2)
+    method: str
+    provider_transaction_id: Optional[str] = None
+    case_type: str
+    order_status_at_receipt: str
+    resolution: str
+    status: str
+    details: Optional[dict] = None
+    created_at: datetime
+    resolved_at: Optional[datetime] = None
+    resolved_by_user_id: Optional[UUID] = None
+    resolution_note: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReconciliationCaseListResponse(BaseModel):
+    """Danh sách hồ sơ đối soát có phân trang."""
+
+    items: List[ReconciliationCaseResponse]
+    total: int
+    page: int
+    limit: int
+    pages: int
+
+
+class ReconciliationResolveRequest(BaseModel):
+    """Yêu cầu đánh dấu đã xử lý thủ công hồ sơ đối soát."""
+
+    note: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def validate_note(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Ghi chú xử lý không được để trống.")
+        return cleaned
+
+
+class ReorderPreviewItemResponse(BaseModel):
+    """Thông tin từng sản phẩm khi xem trước đặt lại đơn hàng hết hạn/hủy."""
+
+    product_id: UUID
+    product_sku: str
+    product_name: str
+    unit: str
+    quantity: Decimal = Field(..., max_digits=10, decimal_places=3)
+    old_price: Decimal = Field(..., max_digits=14, decimal_places=2)
+    current_price: Optional[Decimal] = Field(
+        default=None, max_digits=14, decimal_places=2
+    )
+    price_changed: bool = False
+    available_qty: Decimal = Field(
+        default=Decimal("0.000"), max_digits=10, decimal_places=3
+    )
+    can_add: bool = False
+    reason: Optional[str] = None
+
+
+class ReorderPreviewResponse(BaseModel):
+    """Kết quả kiểm tra tồn kho và giá hiện tại khi đặt lại một đơn cũ."""
+
+    order_id: UUID
+    order_code: str
+    items: List[ReorderPreviewItemResponse]
+    addable_count: int
+    unavailable_count: int

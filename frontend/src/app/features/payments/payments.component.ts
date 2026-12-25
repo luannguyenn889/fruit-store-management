@@ -13,10 +13,12 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminLayoutComponent } from '../../core/layout/admin-layout/admin-layout.component';
 import { AuthService } from '../../core/services/auth.service';
+import { OrderService, ReconciliationCase } from '../../core/services/order.service';
 import {
   Payment,
   PaymentEvent,
-  PaymentService
+  PaymentService,
+  RefundAdminItem
 } from '../../core/services/payment.service';
 import { ToastService } from '../../core/services/toast.service';
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
@@ -41,6 +43,27 @@ export class PaymentsComponent implements OnInit {
     this.authService.hasRole('STAFF', 'MANAGER', 'ADMIN')
   );
   canRefund = computed(() => this.authService.hasRole('MANAGER', 'ADMIN'));
+
+  // Tabs (Giao dịch | Đối soát & Hoàn tiền)
+  activeTab = signal<'payments' | 'reconciliation'>('payments');
+  reconciliationCases = signal<ReconciliationCase[]>([]);
+  pendingRefunds = signal<RefundAdminItem[]>([]);
+  isLoadingReconciliation = signal(false);
+  reconciliationOpenCount = computed(
+    () => this.reconciliationCases().length + this.pendingRefunds().length
+  );
+
+  // Modal xác nhận hoàn tiền PENDING / đóng case
+  showCompleteRefundModal = signal(false);
+  completeRefundTarget = signal<RefundAdminItem | null>(null);
+  completeRefundBankRef = '';
+  completeRefundNote = '';
+  isCompletingRefund = signal(false);
+
+  showResolveCaseModal = signal(false);
+  resolveCaseTarget = signal<ReconciliationCase | null>(null);
+  resolveCaseNote = '';
+  isResolvingCase = signal(false);
 
   // Danh sách giao dịch & phân trang
   payments = signal<Payment[]>([]);
@@ -80,11 +103,120 @@ export class PaymentsComponent implements OnInit {
   constructor(
     public authService: AuthService,
     private paymentService: PaymentService,
+    private orderService: OrderService,
     private toastService: ToastService
   ) {}
 
   ngOnInit(): void {
     this.loadPayments(1);
+    if (this.canRefund()) {
+      this.loadReconciliation();
+    }
+  }
+
+  switchTab(tab: 'payments' | 'reconciliation'): void {
+    this.activeTab.set(tab);
+    if (tab === 'reconciliation' && this.canRefund()) {
+      this.loadReconciliation();
+    }
+  }
+
+  loadReconciliation(): void {
+    if (!this.canRefund()) return;
+    this.isLoadingReconciliation.set(true);
+    let done = 0;
+    const finish = () => {
+      done += 1;
+      if (done >= 2) this.isLoadingReconciliation.set(false);
+    };
+    this.orderService.listReconciliationCases({ status: 'OPEN', limit: 50 }).subscribe({
+      next: res => {
+        this.reconciliationCases.set(res.items);
+        finish();
+      },
+      error: () => finish()
+    });
+    this.paymentService.listRefunds({ status: 'PENDING', limit: 50 }).subscribe({
+      next: res => {
+        this.pendingRefunds.set(res.items);
+        finish();
+      },
+      error: () => finish()
+    });
+  }
+
+  openCompleteRefundModal(refund: RefundAdminItem): void {
+    this.completeRefundTarget.set(refund);
+    this.completeRefundBankRef = '';
+    this.completeRefundNote = '';
+    this.showCompleteRefundModal.set(true);
+  }
+
+  closeCompleteRefundModal(): void {
+    if (this.isCompletingRefund()) return;
+    this.showCompleteRefundModal.set(false);
+    this.completeRefundTarget.set(null);
+  }
+
+  submitCompleteRefund(): void {
+    const target = this.completeRefundTarget();
+    if (!target || this.isCompletingRefund()) return;
+    this.isCompletingRefund.set(true);
+    this.paymentService
+      .completePendingRefund(target.id, {
+        bank_reference: this.completeRefundBankRef.trim() || undefined,
+        note: this.completeRefundNote.trim() || undefined
+      })
+      .subscribe({
+        next: () => {
+          this.isCompletingRefund.set(false);
+          this.showCompleteRefundModal.set(false);
+          this.toastService.success(
+            `Đã xác nhận hoàn tiền ${this.formatVnd(target.amount)} cho đơn ${target.order_code}.`
+          );
+          this.loadReconciliation();
+          this.loadPayments(this.currentPage());
+        },
+        error: err => {
+          this.isCompletingRefund.set(false);
+          this.toastService.error(
+            err?.error?.message || 'Không thể xác nhận hoàn tiền.'
+          );
+        }
+      });
+  }
+
+  openResolveCaseModal(recon: ReconciliationCase): void {
+    this.resolveCaseTarget.set(recon);
+    this.resolveCaseNote = '';
+    this.showResolveCaseModal.set(true);
+  }
+
+  closeResolveCaseModal(): void {
+    if (this.isResolvingCase()) return;
+    this.showResolveCaseModal.set(false);
+    this.resolveCaseTarget.set(null);
+  }
+
+  submitResolveCase(): void {
+    const target = this.resolveCaseTarget();
+    const note = this.resolveCaseNote.trim();
+    if (!target || !note || this.isResolvingCase()) return;
+    this.isResolvingCase.set(true);
+    this.orderService.resolveReconciliationCase(target.id, note).subscribe({
+      next: () => {
+        this.isResolvingCase.set(false);
+        this.showResolveCaseModal.set(false);
+        this.toastService.success(`Đã đánh dấu xử lý xong đối soát đơn ${target.order_code || target.order_id}.`);
+        this.loadReconciliation();
+      },
+      error: err => {
+        this.isResolvingCase.set(false);
+        this.toastService.error(
+          err?.error?.message || 'Không thể cập nhật hồ sơ đối soát.'
+        );
+      }
+    });
   }
 
   loadPayments(page = 1): void {

@@ -8,7 +8,10 @@ Nhiệm vụ: Điểm khởi chạy chính (Entrypoint) của Inventory Service 
           - Sẵn sàng gắn router `procurement` (TV2) và `lots` (TV3) vào `/api/v1`.
 """
 
+import asyncio
+from contextlib import asynccontextmanager
 import logging
+from typing import AsyncIterator
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -17,9 +20,48 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import AppError, register_exception_handlers
-from app.db.session import get_db
+from app.db.session import AsyncSessionLocal, get_db
+from app.services.lot_service import LotService
 
 logger = logging.getLogger("inventory-service")
+
+
+async def _expire_overdue_reservations_loop() -> None:
+    """Tác vụ nền tự động dọn reservation hết hạn TTL (lưới an toàn độc lập với Reporting/Order)."""
+    while True:
+        try:
+            await asyncio.sleep(settings.RESERVATION_SWEEP_INTERVAL_SECONDS)
+            async with AsyncSessionLocal() as session:
+                service = LotService(session)
+                result = await service.expire_overdue_reservations()
+                if result.expired_count > 0:
+                    logger.info(
+                        "Inventory sweep đã giải phóng %d phiếu giữ hàng hết hạn.",
+                        result.expired_count,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Lỗi khi chạy tác vụ nền dọn reservation hết hạn: %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001
+    logger.info("Inventory Service starting up on port %s", settings.PORT)
+    sweep_task = None
+    if settings.RESERVATION_SWEEP_ENABLED:
+        sweep_task = asyncio.create_task(_expire_overdue_reservations_loop())
+    try:
+        yield
+    finally:
+        if sweep_task is not None:
+            sweep_task.cancel()
+            try:
+                await sweep_task
+            except asyncio.CancelledError:
+                pass
+        logger.info("Inventory Service shutting down")
+
 
 app = FastAPI(
     title=settings.SERVICE_NAME,
@@ -30,6 +72,7 @@ app = FastAPI(
     ),
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 register_exception_handlers(app)

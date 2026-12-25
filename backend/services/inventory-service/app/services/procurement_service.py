@@ -280,6 +280,8 @@ class ProcurementService:
             name=payload.name,
             phone=payload.phone,
             address=payload.address,
+            lead_time_days=payload.lead_time_days,
+            order_cycle_days=payload.order_cycle_days,
             is_active=payload.is_active,
         )
         self.repo.add_supplier(supplier)

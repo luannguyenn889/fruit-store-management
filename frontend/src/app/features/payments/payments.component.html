@@ -13,12 +13,43 @@
         </p>
       </div>
       <div class="header-actions">
-        <button type="button" class="secondary-btn" (click)="loadPayments(currentPage())">
+        <button
+          type="button"
+          class="secondary-btn"
+          (click)="activeTab() === 'payments' ? loadPayments(currentPage()) : loadReconciliation()"
+        >
           Làm mới
         </button>
       </div>
     </section>
 
+    @if (canRefund()) {
+      <div class="payments-tabs" role="tablist" aria-label="Phân mục thanh toán">
+        <button
+          type="button"
+          role="tab"
+          class="pay-tab-btn"
+          [class.active]="activeTab() === 'payments'"
+          (click)="switchTab('payments')"
+        >
+          Giao dịch thanh toán
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="pay-tab-btn"
+          [class.active]="activeTab() === 'reconciliation'"
+          (click)="switchTab('reconciliation')"
+        >
+          Đối soát &amp; Hoàn tiền
+          @if (reconciliationOpenCount() > 0) {
+            <span class="tab-badge-count">{{ reconciliationOpenCount() }}</span>
+          }
+        </button>
+      </div>
+    }
+
+    @if (activeTab() === 'payments') {
     <!-- BỘ LỌC -->
     <section class="filter-bar-card">
       <div class="filter-inputs-grid">
@@ -194,8 +225,150 @@
         ></app-pagination>
       }
     </section>
+    }
+
+    @if (activeTab() === 'reconciliation' && canRefund()) {
+      <section class="table-card">
+        <div class="table-card-header">
+          <h2 class="section-title">Yêu cầu hoàn tiền chờ xác nhận ({{ pendingRefunds().length }})</h2>
+        </div>
+        @if (isLoadingReconciliation()) {
+          <app-skeleton-loader variant="table" [rows]="3" [columns]="6"></app-skeleton-loader>
+        } @else if (pendingRefunds().length === 0) {
+          <div class="state-box">
+            <p class="state-title">Không có yêu cầu hoàn tiền nào đang chờ</p>
+            <p class="state-desc">Các khoản thanh toán đến muộn cần hoàn tiền chuyển khoản sẽ xuất hiện tại đây.</p>
+          </div>
+        } @else {
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>MÃ ĐƠN</th>
+                  <th>PHƯƠNG THỨC</th>
+                  <th class="text-right">SỐ TIỀN</th>
+                  <th>LÝ DO</th>
+                  <th>THỜI ĐIỂM</th>
+                  <th class="text-right">THAO TÁC</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (ref of pendingRefunds(); track ref.id) {
+                  <tr>
+                    <td><strong>{{ ref.order_code }}</strong></td>
+                    <td>{{ formatMethodLabel(ref.payment_method) }}</td>
+                    <td class="text-right num-cell">{{ formatVnd(ref.amount) }}</td>
+                    <td>{{ ref.reason }}</td>
+                    <td>{{ ref.created_at | date: 'dd/MM/yyyy HH:mm' }}</td>
+                    <td class="text-right">
+                      <button type="button" class="primary-btn" (click)="openCompleteRefundModal(ref)">
+                        Xác nhận đã hoàn
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+
+      <section class="table-card">
+        <div class="table-card-header">
+          <h2 class="section-title">Hồ sơ đối soát thanh toán đến muộn đang mở ({{ reconciliationCases().length }})</h2>
+        </div>
+        @if (!isLoadingReconciliation() && reconciliationCases().length === 0) {
+          <div class="state-box">
+            <p class="state-title">Không còn hồ sơ đối soát đang mở</p>
+            <p class="state-desc">Tất cả giao dịch thanh toán đến muộn đã được khôi phục hoặc hoàn tiền.</p>
+          </div>
+        } @else if (!isLoadingReconciliation()) {
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>MÃ ĐƠN</th>
+                  <th>TRẠNG THÁI LÚC NHẬN</th>
+                  <th>HƯỚNG XỬ LÝ</th>
+                  <th class="text-right">SỐ TIỀN</th>
+                  <th>THỜI ĐIỂM</th>
+                  <th class="text-right">THAO TÁC</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (recon of reconciliationCases(); track recon.id) {
+                  <tr>
+                    <td><strong>{{ recon.order_code || recon.order_id }}</strong></td>
+                    <td>{{ recon.order_status_at_receipt }}</td>
+                    <td>{{ recon.resolution }}</td>
+                    <td class="text-right num-cell">{{ formatVnd(recon.amount) }}</td>
+                    <td>{{ recon.created_at | date: 'dd/MM/yyyy HH:mm' }}</td>
+                    <td class="text-right">
+                      <button type="button" class="secondary-btn" (click)="openResolveCaseModal(recon)">
+                        Đánh dấu đã xử lý
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+    }
   </div>
 </app-admin-layout>
+
+@if (showCompleteRefundModal() && completeRefundTarget(); as refTarget) {
+  <div class="modal-backdrop" (click)="closeCompleteRefundModal()">
+    <div class="modal-card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h3 class="modal-title">Xác nhận đã hoàn tiền — {{ refTarget.order_code }}</h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeCompleteRefundModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-text">Số tiền hoàn: <strong>{{ formatVnd(refTarget.amount) }}</strong></p>
+        <div class="form-group">
+          <label for="complete-refund-ref" class="field-label">Mã giao dịch ngân hàng (tuỳ chọn)</label>
+          <input id="complete-refund-ref" type="text" class="text-input" [(ngModel)]="completeRefundBankRef" placeholder="VD: FT261225..." />
+        </div>
+        <div class="form-group">
+          <label for="complete-refund-note" class="field-label">Ghi chú (tuỳ chọn)</label>
+          <textarea id="complete-refund-note" rows="2" class="textarea-input" [(ngModel)]="completeRefundNote"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="ghost-btn" (click)="closeCompleteRefundModal()">Hủy</button>
+          <button type="button" class="primary-btn" [disabled]="isCompletingRefund()" (click)="submitCompleteRefund()">
+            {{ isCompletingRefund() ? 'Đang lưu...' : 'Xác nhận đã hoàn' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
+
+@if (showResolveCaseModal() && resolveCaseTarget(); as caseTarget) {
+  <div class="modal-backdrop" (click)="closeResolveCaseModal()">
+    <div class="modal-card" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h3 class="modal-title">Đóng hồ sơ đối soát — {{ caseTarget.order_code || caseTarget.order_id }}</h3>
+        <button type="button" class="modal-close" aria-label="Đóng" (click)="closeResolveCaseModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="resolve-case-note" class="field-label">Ghi chú xử lý <span class="required-mark">*</span></label>
+          <textarea id="resolve-case-note" rows="3" class="textarea-input" [(ngModel)]="resolveCaseNote" placeholder="Ghi rõ hướng xử lý với khách hàng..."></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="ghost-btn" (click)="closeResolveCaseModal()">Hủy</button>
+          <button type="button" class="primary-btn" [disabled]="!resolveCaseNote.trim() || isResolvingCase()" (click)="submitResolveCase()">
+            {{ isResolvingCase() ? 'Đang lưu...' : 'Đánh dấu đã xử lý' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+}
 
 <!-- =========================================================================
      DRAWER CHI TIẾT GIAO DỊCH, PAYMENT EVENTS & REFUNDS

@@ -4,6 +4,7 @@ from math import ceil
 from typing import List, Optional
 from uuid import UUID
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -195,11 +196,14 @@ class LotService:
 
         today = date.today()
         now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(minutes=settings.RESERVATION_TTL_MINUTES)
+        ttl_minutes = req.ttl_minutes or settings.RESERVATION_TTL_MINUTES
+        expires_at = now + timedelta(minutes=ttl_minutes)
 
         allocations: List[tuple[StockLot, Decimal, UUID]] = []
 
-        for item in req.items:
+        # Sắp xếp theo product_id để khóa dòng theo thứ tự cố định, tránh deadlock
+        sorted_items = sorted(req.items, key=lambda x: str(x.product_id))
+        for item in sorted_items:
             needed = item.quantity
             available_lots = await self.repo.get_available_lots_for_fefo(
                 product_id=item.product_id, today=today
@@ -237,14 +241,27 @@ class LotService:
                 if needed <= Decimal("0.000"):
                     break
 
-        reservation = Reservation(
-            order_id=req.order_id,
-            idempotency_key=req.idempotency_key,
-            status="ACTIVE",
-            expires_at=expires_at,
-        )
-        self.repo.add_reservation(reservation)
-        await self.session.flush()
+        if existing_order and existing_order.status in ("EXPIRED", "RELEASED"):
+            # Tái sử dụng bản ghi reservation cũ (do `order_id` là UNIQUE) khi khôi phục đơn thanh toán đến muộn
+            await self.session.execute(
+                delete(ReservationItem).where(
+                    ReservationItem.reservation_id == existing_order.id
+                )
+            )
+            existing_order.idempotency_key = req.idempotency_key
+            existing_order.status = "ACTIVE"
+            existing_order.expires_at = expires_at
+            reservation = existing_order
+            await self.session.flush()
+        else:
+            reservation = Reservation(
+                order_id=req.order_id,
+                idempotency_key=req.idempotency_key,
+                status="ACTIVE",
+                expires_at=expires_at,
+            )
+            self.repo.add_reservation(reservation)
+            await self.session.flush()
 
         for lot, qty, pid in allocations:
             lot.quantity_reserved += qty
@@ -351,9 +368,12 @@ class LotService:
         full_res = await self.repo.get_reservation_by_id(reservation.id)
         return self._to_reservation_response(full_res or reservation)
 
-    async def expire_overdue_reservations(self) -> ExpireOverdueResponse:
+    async def expire_overdue_reservations(
+        self, batch_size: Optional[int] = None
+    ) -> ExpireOverdueResponse:
         now = datetime.now(timezone.utc)
-        overdue_list = await self.repo.get_overdue_reservations(now)
+        limit = batch_size or settings.RESERVATION_SWEEP_BATCH
+        overdue_list = await self.repo.get_overdue_reservations(now, limit=limit)
 
         expired_ids = []
         for reservation in overdue_list:

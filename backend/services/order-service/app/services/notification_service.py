@@ -15,6 +15,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import AppError
 from app.models.notification import Notification, NotificationOutbox
 from app.models.order import Order
@@ -141,6 +142,176 @@ class NotificationService:
                     "Bỏ qua outbox trùng lặp dedupe_key=%s (idempotent).", dedupe_key
                 )
         return created_count
+
+    async def _enqueue_outbox_entry(
+        self,
+        *,
+        event_type: str,
+        channel: str,
+        dedupe_key: str,
+        order_id: UUID,
+        customer_id: Optional[UUID],
+        payload: Dict[str, Any],
+    ) -> int:
+        try:
+            async with self.session.begin_nested():
+                self.session.add(
+                    NotificationOutbox(
+                        event_type=event_type,
+                        channel=channel,
+                        dedupe_key=dedupe_key,
+                        order_id=order_id,
+                        customer_id=customer_id,
+                        payload=payload,
+                        status="PENDING",
+                        attempts=0,
+                        next_attempt_at=_utc_now(),
+                    )
+                )
+                await self.session.flush()
+            return 1
+        except IntegrityError:
+            logger.info(
+                "Bỏ qua outbox trùng lặp dedupe_key=%s (idempotent).", dedupe_key
+            )
+            return 0
+
+    async def enqueue_late_payment_restored_in_tx(
+        self,
+        *,
+        order: Order,
+        payment_id: UUID,
+        amount: Decimal,
+        method: str,
+        provider_transaction_id: Optional[str],
+        paid_at: datetime,
+    ) -> int:
+        """Thông báo cho khách khi thanh toán đến muộn nhưng đơn được khôi phục PAID."""
+        customer = order.customer
+        payload: Dict[str, Any] = {
+            "order_id": str(order.id),
+            "order_code": order.order_code,
+            "payment_id": str(payment_id),
+            "amount": f"{Decimal(amount):.2f}",
+            "method": method,
+            "provider_transaction_id": provider_transaction_id,
+            "paid_at": paid_at.isoformat(),
+            "points_earned": int(order.points_earned or 0),
+            "customer_name": customer.full_name if customer is not None else None,
+            "customer_email": (
+                customer.email.strip()
+                if customer is not None and customer.email
+                else None
+            ),
+            "customer_user_id": (
+                str(customer.user_id)
+                if customer is not None and customer.user_id is not None
+                else None
+            ),
+        }
+        created = 0
+        if order.customer_id is not None:
+            created += await self._enqueue_outbox_entry(
+                event_type="LATE_PAYMENT_RESTORED",
+                channel="IN_APP",
+                dedupe_key=f"IN_APP:late_restored:{payment_id}",
+                order_id=order.id,
+                customer_id=order.customer_id,
+                payload=payload,
+            )
+        if payload["customer_email"]:
+            created += await self._enqueue_outbox_entry(
+                event_type="LATE_PAYMENT_RESTORED",
+                channel="EMAIL",
+                dedupe_key=f"EMAIL:late_restored:{payment_id}",
+                order_id=order.id,
+                customer_id=order.customer_id,
+                payload=payload,
+            )
+        return created
+
+    async def enqueue_late_payment_refund_pending_in_tx(
+        self,
+        *,
+        order: Order,
+        payment_id: UUID,
+        amount: Decimal,
+        reason: str,
+    ) -> int:
+        """Thông báo cho khách khi thanh toán đến muộn và hệ thống cần hoàn tiền."""
+        customer = order.customer
+        payload: Dict[str, Any] = {
+            "order_id": str(order.id),
+            "order_code": order.order_code,
+            "payment_id": str(payment_id),
+            "amount": f"{Decimal(amount):.2f}",
+            "reason": reason,
+            "customer_name": customer.full_name if customer is not None else None,
+            "customer_email": (
+                customer.email.strip()
+                if customer is not None and customer.email
+                else None
+            ),
+            "customer_user_id": (
+                str(customer.user_id)
+                if customer is not None and customer.user_id is not None
+                else None
+            ),
+        }
+        created = 0
+        if order.customer_id is not None:
+            created += await self._enqueue_outbox_entry(
+                event_type="LATE_PAYMENT_REFUND",
+                channel="IN_APP",
+                dedupe_key=f"IN_APP:late_refund:{payment_id}",
+                order_id=order.id,
+                customer_id=order.customer_id,
+                payload=payload,
+            )
+        if payload["customer_email"]:
+            created += await self._enqueue_outbox_entry(
+                event_type="LATE_PAYMENT_REFUND",
+                channel="EMAIL",
+                dedupe_key=f"EMAIL:late_refund:{payment_id}",
+                order_id=order.id,
+                customer_id=order.customer_id,
+                payload=payload,
+            )
+        return created
+
+    async def enqueue_manager_alert_in_tx(
+        self,
+        *,
+        order: Order,
+        payment_id: UUID,
+        amount: Decimal,
+        case_id: UUID,
+        reason: str,
+    ) -> int:
+        """Gửi email cảnh báo tới danh sách `MANAGER_ALERT_EMAILS` (nếu có cấu hình)."""
+        raw = (settings.MANAGER_ALERT_EMAILS or "").strip()
+        if not raw:
+            return 0
+        recipients = [addr.strip() for addr in raw.split(",") if addr.strip()]
+        created = 0
+        for idx, recipient in enumerate(recipients):
+            created += await self._enqueue_outbox_entry(
+                event_type="MANAGER_LATE_PAYMENT",
+                channel="EMAIL",
+                dedupe_key=f"EMAIL:mgr_alert:{payment_id}:{idx}",
+                order_id=order.id,
+                customer_id=order.customer_id,
+                payload={
+                    "order_id": str(order.id),
+                    "order_code": order.order_code,
+                    "payment_id": str(payment_id),
+                    "case_id": str(case_id),
+                    "amount": f"{Decimal(amount):.2f}",
+                    "reason": reason,
+                    "recipient_email": recipient,
+                },
+            )
+        return created
 
     async def list_for_user(
         self,

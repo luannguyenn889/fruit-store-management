@@ -100,6 +100,72 @@ export interface WastageReport {
   items: WastageSummary[];
 }
 
+export type RestockClassification = 'FAST' | 'NORMAL' | 'SLOW' | 'NO_DATA';
+
+export interface RestockActionItem {
+  type:
+    | 'REORDER'
+    | 'REDUCE_NEXT_PO'
+    | 'SPLIT_DELIVERY'
+    | 'REVIEW_SUPPLIER'
+    | 'MARK_OUT_OF_SEASON'
+    | 'EXPIRY_MARKDOWN'
+    | 'COMBO_SUGGEST'
+    | 'FLASH_SALE'
+    | string;
+  label: string;
+  message: string;
+  params: Record<string, unknown>;
+}
+
+export interface RestockSuggestionItem {
+  product_id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  category_id?: string | null;
+  status: string;
+  price?: string | null;
+  effective_price?: string | null;
+  is_on_sale: boolean;
+  sale_type?: string | null;
+  shelf_life_days: number;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  lead_time_days: number;
+  order_cycle_days: number;
+  last_unit_cost?: string | null;
+  ads: string;
+  dow_factor: string;
+  available_qty: string;
+  incoming_po_qty: string;
+  expiring_soon_qty: string;
+  min_days_to_expiry?: number | null;
+  doc_days?: string | null;
+  wastage_rate: string;
+  classification: RestockClassification;
+  suggested_qty: string;
+  spoil_cap_qty: string;
+  estimated_po_cost?: string | null;
+  actions: RestockActionItem[];
+}
+
+export interface RestockSuggestionsResponse {
+  generated_at: string;
+  params: Record<string, unknown>;
+  summary: {
+    total_products: number;
+    fast_count: number;
+    normal_count: number;
+    slow_count: number;
+    no_data_count: number;
+    markdown_candidates: number;
+    reorder_candidates: number;
+  };
+  items: RestockSuggestionItem[];
+  warnings: string[];
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -132,6 +198,31 @@ export class ReportService {
     return this.http.get<WastageReport>(`${this.apiUrl}/wastage`, {
       params: this.createDateParams(filters)
     });
+  }
+
+  getRestockSuggestions(params: {
+    lookback_days?: number;
+    safety_days?: number;
+    classification?: string;
+    category_id?: string;
+  } = {}): Observable<RestockSuggestionsResponse> {
+    let httpParams = new HttpParams();
+    if (params.lookback_days !== undefined) {
+      httpParams = httpParams.set('lookback_days', String(params.lookback_days));
+    }
+    if (params.safety_days !== undefined) {
+      httpParams = httpParams.set('safety_days', String(params.safety_days));
+    }
+    if (params.classification) {
+      httpParams = httpParams.set('classification', params.classification);
+    }
+    if (params.category_id) {
+      httpParams = httpParams.set('category_id', params.category_id);
+    }
+    return this.http.get<RestockSuggestionsResponse>(
+      `${this.apiUrl}/restock-suggestions`,
+      { params: httpParams }
+    );
   }
 
   private createDateParams(filters: ReportDateFilter): HttpParams {

@@ -24,6 +24,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Numeric,
+    SmallInteger,
     String,
     Text,
     func,
@@ -39,6 +40,10 @@ class Supplier(Base):
     """Bảng `suppliers`: Danh mục nhà cung cấp trái cây."""
 
     __tablename__ = "suppliers"
+    __table_args__ = (
+        CheckConstraint("lead_time_days >= 0", name="chk_suppliers_lead_time_nonneg"),
+        CheckConstraint("order_cycle_days >= 1", name="chk_suppliers_order_cycle_pos"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -47,6 +52,12 @@ class Supplier(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    lead_time_days: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    order_cycle_days: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=2, server_default=text("2")
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("TRUE")
     )
