@@ -9,7 +9,7 @@
     <div>
       <span class="role-chip">{{ authService.getPrimaryRoleLabel() }}</span>
       <h1 class="page-title">{{ currentUser()?.full_name || 'Tài khoản của tôi' }}</h1>
-      <p class="page-subtitle">{{ currentUser()?.email }}</p>
+      <p class="page-subtitle">{{ currentUser()?.email || currentUser()?.phone }}</p>
     </div>
     <a routerLink="/shop" class="back-shop-btn">Quay lại cửa hàng</a>
   </section>

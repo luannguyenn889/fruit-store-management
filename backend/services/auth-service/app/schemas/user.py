@@ -33,7 +33,7 @@ class UserRegister(BaseModel):
     Bảo mật: Không nhận `role_code` từ client; hệ thống luôn gán cố định vai trò `CUSTOMER`.
     """
 
-    email: EmailStr = Field(..., description="Địa chỉ email đăng nhập duy nhất")
+    email: Optional[EmailStr] = Field(default=None, description="Địa chỉ email đăng nhập")
     phone: Optional[str] = Field(
         default=None, max_length=20, description="Số điện thoại liên hệ (tùy chọn)"
     )
@@ -131,7 +131,7 @@ class UserResponse(BaseModel):
     """Schema thông tin chi tiết người dùng trả về qua API."""
 
     id: UUID
-    email: EmailStr
+    email: Optional[EmailStr] = None
     phone: Optional[str] = None
     full_name: str
     status: str
@@ -221,7 +221,7 @@ class InternalUserLookupResponse(BaseModel):
     """Schema tra cứu nhanh thông tin người dùng cho các Enterprise Service nội bộ (Sprint 2)."""
 
     id: UUID
-    email: EmailStr
+    email: Optional[EmailStr] = None
     phone: Optional[str] = None
     full_name: str
     status: str

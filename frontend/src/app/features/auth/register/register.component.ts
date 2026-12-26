@@ -56,7 +56,8 @@ export class RegisterComponent implements OnInit {
       return;
     }
 
-    if (!this.contact.trim()) {
+    const contact = this.contact.trim();
+    if (!contact) {
       this.toastService.error('Vui lòng nhập địa chỉ email hoặc số điện thoại.');
       return;
     }
@@ -78,24 +79,19 @@ export class RegisterComponent implements OnInit {
       return;
     }
 
-    const email = this.contact.includes('@')
-      ? this.contact.trim()
-      : `${this.contact.trim()}@fruitstore.local`;
-
-    const phone = !this.contact.includes('@') ? this.contact.trim() : undefined;
+    const contactFields = contact.includes('@') ? { email: contact } : { phone: contact };
 
     this.isLoading.set(true);
     this.authService
       .register({
-        email,
-        phone,
+        ...contactFields,
         password: this.password,
         full_name: this.fullName.trim()
       })
       .subscribe({
         next: () => {
           // Tự động đăng nhập sau khi tạo tài khoản thành công
-          this.authService.login(email, this.password).subscribe({
+          this.authService.login(contact, this.password).subscribe({
             next: () => {
               this.isLoading.set(false);
               this.toastService.success('Đăng ký tài khoản thành công.');

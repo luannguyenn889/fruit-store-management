@@ -123,6 +123,50 @@ async def test_register_always_assigns_customer_role(client: AsyncClient) -> Non
 
 
 @pytest.mark.asyncio
+async def test_register_and_login_with_phone_only(client: AsyncClient) -> None:
+    phone = "0912345678"
+    password = "Password@123"
+    payload = {"phone": phone, "full_name": "Khách đăng ký qua điện thoại", "password": password}
+
+    registered = await client.post("/api/v1/auth/register", headers=INTERNAL_HEADERS, json=payload)
+    assert registered.status_code == 201, registered.text
+    assert registered.json()["email"] is None
+    assert registered.json()["phone"] == phone
+
+    another = await client.post(
+        "/api/v1/auth/register", headers=INTERNAL_HEADERS, json={**payload, "phone": "0912345679"}
+    )
+    assert another.status_code == 201
+
+    duplicate = await client.post("/api/v1/auth/register", headers=INTERNAL_HEADERS, json=payload)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["code"] == "PHONE_ALREADY_EXISTS"
+
+    login = await client.post(
+        "/api/v1/auth/login", headers=INTERNAL_HEADERS, json={"email": phone, "password": password}
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["user"]["id"] == registered.json()["id"]
+
+    session_headers = {**INTERNAL_HEADERS, "Authorization": f"Bearer {login.json()['access_token']}"}
+    clear_phone = await client.patch("/api/v1/auth/me", headers=session_headers, json={"phone": ""})
+    assert clear_phone.status_code == 422
+    assert clear_phone.json()["code"] == "INVALID_LOGIN_PHONE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contact", [{}, {"phone": "not-a-phone"}])
+async def test_register_requires_email_or_valid_phone(client: AsyncClient, contact: dict) -> None:
+    response = await client.post(
+        "/api/v1/auth/register",
+        headers=INTERNAL_HEADERS,
+        json={"full_name": "Khách thử nghiệm", "password": "Password@123", **contact},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_LOGIN_PHONE"
+
+
+@pytest.mark.asyncio
 async def test_login_refresh_rotation_and_logout(client: AsyncClient) -> None:
     """Kiểm thử đăng nhập, xoay vòng Refresh Token (FR-A02) và thu hồi phiên khi Logout (FR-A03)."""
     login_resp = await client.post(

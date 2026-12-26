@@ -13,6 +13,7 @@ Nhiệm vụ: Xử lý toàn bộ nghiệp vụ xác thực, quản lý phiên v
 
 import json
 import math
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
@@ -62,6 +63,16 @@ from app.schemas.user import (
 
 # Thứ tự ưu tiên vai trò khi chọn role chính đưa vào claim `role` của JWT
 ROLE_PRIORITY = ["ADMIN", "MANAGER", "STAFF", "WAREHOUSE", "CUSTOMER"]
+LOGIN_PHONE_PATTERN = re.compile(r"\+?[0-9]{7,15}")
+
+
+def _require_login_phone(phone: Optional[str]) -> None:
+    if not LOGIN_PHONE_PATTERN.fullmatch(phone or ""):
+        raise AppError(
+            status_code=422,
+            code="INVALID_LOGIN_PHONE",
+            message="Vui lòng nhập số điện thoại hợp lệ để đăng nhập.",
+        )
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -147,25 +158,24 @@ async def register_user(
     Bảo mật (FR-A01): Không nhận `role_code` từ client, luôn gán vai trò `CUSTOMER`.
     """
     repo = UserRepository(session)
-    normalized_email = payload.email.lower().strip()
+    normalized_email = payload.email.lower().strip() if payload.email else None
+    clean_phone = (payload.phone or "").strip() or None
+    if normalized_email is None:
+        _require_login_phone(clean_phone)
 
-    existing_email = await repo.get_by_email(normalized_email)
-    if existing_email:
+    if normalized_email and await repo.get_by_email(normalized_email):
         raise AppError(
             status_code=409,
             code="EMAIL_ALREADY_EXISTS",
             message="Địa chỉ email này đã được đăng ký. Vui lòng sử dụng email khác hoặc đăng nhập.",
         )
 
-    clean_phone = payload.phone.strip() if payload.phone else None
-    if clean_phone:
-        existing_phone = await repo.get_by_phone(clean_phone)
-        if existing_phone:
-            raise AppError(
-                status_code=409,
-                code="PHONE_ALREADY_EXISTS",
-                message="Số điện thoại này đã được sử dụng cho một tài khoản khác.",
-            )
+    if clean_phone and await repo.get_by_phone(clean_phone):
+        raise AppError(
+            status_code=409,
+            code="PHONE_ALREADY_EXISTS",
+            message="Số điện thoại này đã được sử dụng cho một tài khoản khác.",
+        )
 
     customer_role = await repo.get_role_by_code("CUSTOMER")
     if not customer_role:
@@ -463,6 +473,8 @@ async def update_my_profile(
 
     if payload.phone is not None:
         clean_phone = payload.phone.strip() or None
+        if current_user.email is None:
+            _require_login_phone(clean_phone)
         if clean_phone and clean_phone != current_user.phone:
             existing_phone = await repo.get_by_phone(clean_phone)
             if existing_phone and existing_phone.id != current_user.id:

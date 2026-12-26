@@ -24,7 +24,7 @@ export interface RoleInfo {
 
 export interface User {
   id: string;
-  email: string;
+  email: string | null;
   phone?: string | null;
   full_name: string;
   status: UserStatus | string;
@@ -82,7 +82,7 @@ export interface TokenResponse {
  * Bảo mật (FR-A01): Không gửi `role_code` từ client; Backend tự động gán vai trò `CUSTOMER`.
  */
 export interface UserRegisterPayload {
-  email: string;
+  email?: string;
   password: string;
   full_name: string;
   phone?: string;
