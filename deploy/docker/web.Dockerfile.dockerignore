@@ -1,0 +1,8 @@
+**
+!frontend/package*.json
+!frontend/angular.json
+!frontend/tsconfig*.json
+!frontend/src/**
+!frontend/public/**
+!deploy/docker/Caddyfile
+**/.env*

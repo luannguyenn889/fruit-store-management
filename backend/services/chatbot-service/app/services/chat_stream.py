@@ -204,7 +204,7 @@ async def _stream_chat_attempt(
     if prefilter_reply is not None:
         reply_chunks.append(prefilter_reply)
         yield _sse_event("delta", {"text": prefilter_reply})
-    elif not settings.GEMINI_API_KEY.strip():
+    elif not gemini_transport.configured_keys():
         no_key_msg = (
             "Trợ lý AI chưa được cấu hình `GEMINI_API_KEY` ở máy chủ. "
             "Vui lòng thêm `GEMINI_API_KEY` vào file `.env` của `chatbot-service` để kích hoạt hội thoại thông minh."
@@ -236,7 +236,7 @@ async def _stream_chat_attempt(
 
         try:
             factory = client_factory or gemini_transport._default_client_factory
-            client = factory(settings.GEMINI_API_KEY.strip())
+            client = gemini_transport.KeyPool(factory)
             budget = ChatBudget()
             exhausted_tool_rounds = False
             for turn_idx in range(4):

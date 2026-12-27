@@ -1,0 +1,58 @@
+name: FruitStore Azure
+on:
+  push:
+    branches: [deploy/staging, feature/dev]
+  pull_request:
+    branches: [feature/dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fruitstore-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r backend/requirements.txt
+      - name: Test gateway and each service separately
+        run: |
+          set -eu
+          for dir in backend/gateway backend/services/*-service; do
+            [ -d "$dir/tests" ] || continue
+            (cd "$dir" && python -m pytest -q --tb=short tests)
+          done
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build images
+        run: |
+          set -eu
+          docker build -f deploy/docker/backend.Dockerfile -t fruitstore-backend:$GITHUB_SHA .
+          docker build -f deploy/docker/web.Dockerfile --build-arg GOOGLE_CLIENT_ID=755257389052-4cub6c9pm1pog5dpvnkoo0fnbduren67.apps.googleusercontent.com -t fruitstore-web:$GITHUB_SHA .
+          docker run --rm --entrypoint sh fruitstore-web:$GITHUB_SHA -ec 'test -s /srv/index.html && grep -q "755257389052-4cub6c9pm1pog5dpvnkoo0fnbduren67" /srv/main-*.js'
+      - name: Package images
+        if: github.event_name != 'pull_request'
+        run: |
+          docker save fruitstore-backend:$GITHUB_SHA fruitstore-web:$GITHUB_SHA | gzip -1 > images.tar.gz
+          sha256sum images.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: azure-${{ github.sha }}
+          path: |
+            images.tar.gz
+            SHA256SUMS
+          retention-days: 3
+          compression-level: 0

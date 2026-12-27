@@ -29,6 +29,8 @@ class ChatbotSettings(BaseSettings):
     ORDER_SERVICE_URL: str = "http://localhost:8004"
 
     GEMINI_API_KEY: str = ""
+    GEMINI_API_KEY_2: str = ""
+    GEMINI_API_KEY_3: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_FALLBACK_MODELS: str = "gemini-3.1-flash-lite"
     CHATBOT_TURN_SECONDS: float = Field(default=25, gt=0, allow_inf_nan=False)

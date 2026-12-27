@@ -5,6 +5,7 @@ Nhiệm vụ: Khởi tạo kết nối cơ sở dữ liệu bất đồng bộ (
           `get_db()` cho các route của Auth Service.
 """
 
+import os
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -19,8 +20,8 @@ if not settings.DATABASE_URL.startswith("sqlite"):
     engine_kwargs.update(
         {
             "pool_pre_ping": True,
-            "pool_size": 10,
-            "max_overflow": 20,
+            "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "20")),
         }
     )
 

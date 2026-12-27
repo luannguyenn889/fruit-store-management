@@ -1,6 +1,9 @@
 """Gemini SDK, streaming theo lượt, chuyển model và thống kê token."""
 
 import asyncio
+import os
+import httpx
+from functools import lru_cache
 from collections.abc import AsyncGenerator
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -13,6 +16,31 @@ from app.services.chat_budget import ChatBudget
 
 
 MODEL_COOLDOWN_SECONDS = 120.0
+_KEY_COOLDOWN = {}
+
+
+def configured_keys():
+    keys = (settings.GEMINI_API_KEY, settings.GEMINI_API_KEY_2, settings.GEMINI_API_KEY_3)
+    return list(dict.fromkeys(k.strip() for k in keys if k.strip()))
+
+
+def _key_error(exc):
+    return str(getattr(exc, "code", "")) in {"401", "403", "429"} or any(
+        marker in str(exc).upper() for marker in (
+            "API_KEY_INVALID", "API KEY NOT VALID", "API_KEY_EXPIRED", "UNAUTHENTICATED",
+            "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "429", "401", "403",
+        )
+    )
+
+
+class KeyPool:
+    def __init__(self, factory):
+        self.factory = factory
+
+    def candidates(self):
+        keys = configured_keys()
+        ready = [key for key in keys if _KEY_COOLDOWN.get(key, 0) <= time.monotonic()]
+        return ready or keys
 
 GeminiClientFactory = Callable[[str], Any]
 
@@ -24,14 +52,38 @@ _STREAM_END_SENTINEL = object()
 def _default_client_factory(api_key: str) -> genai.Client:
     cached = _CLIENT_CACHE.get(api_key)
     if cached is None:
-        cached = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+        options = {"api_version": "v1beta"}
+        if os.getenv("GEMINI_SERVICE_SECRET"):
+            options.update(base_url="https://generativelanguage.googleapis.com",
+                           timeout=15000, retry_options={"attempts": 1})
+        cached = genai.Client(api_key=api_key, http_options=options)
         _CLIENT_CACHE[api_key] = cached
     return cached
+
+
+@lru_cache(maxsize=1)
+def _render_client():
+    url = os.environ["GEMINI_SERVICE_URL"].rstrip("/")
+    secret = os.environ["GEMINI_SERVICE_SECRET"]
+    if url != "https://fruit-store-gemini.onrender.com" or secret in configured_keys():
+        raise ValueError("Invalid Render endpoint or shared secret")
+    return genai.Client(api_key=secret, http_options={
+        "api_version": "v1beta", "base_url": url, "retry_options": {"attempts": 1},
+    })
+
+
+def _try_render(exc):
+    if not os.getenv("GEMINI_SERVICE_SECRET") or not os.getenv("GEMINI_SERVICE_URL"):
+        return False
+    return ("user location is not supported" in str(exc).lower()
+            or isinstance(exc, (httpx.TransportError, TimeoutError, ConnectionError))
+            or _key_error(exc) or _is_retryable_model_error(exc))
 
 
 def clear_model_cooldowns() -> None:
     """Xóa trạng thái cooldown của các model (dùng trong unit test)."""
     _MODEL_COOLDOWN_UNTIL.clear()
+    _KEY_COOLDOWN.clear()
 
 
 def _model_candidates() -> List[str]:
@@ -124,6 +176,19 @@ async def _generate_with_fallback(
     config: types.GenerateContentConfig,
     budget: ChatBudget,
 ) -> Tuple[Any, str]:
+    if isinstance(client, KeyPool):
+        keys = client.candidates()
+        for key in keys:
+            try:
+                return await _generate_with_fallback(client.factory(key), contents, config, budget)
+            except Exception as exc:
+                if _key_error(exc):
+                    _KEY_COOLDOWN[key] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+                    if key != keys[-1]:
+                        continue
+                if _try_render(exc):
+                    return await _generate_with_fallback(_render_client(), contents, config, budget)
+                raise
     candidates = _model_candidates()
     last_exc: Optional[Exception] = None
     for model_name in candidates:
@@ -170,6 +235,27 @@ async def _stream_turn_with_fallback(
     - `{"type": "delta", "text": "..."}`
     - `{"type": "turn_end", "function_calls": [...], "model_content": ..., "usage": ...}`
     """
+    if isinstance(client, KeyPool):
+        keys = client.candidates()
+        for key in keys:
+            emitted = False
+            try:
+                async for part in _stream_turn_with_fallback(client.factory(key), contents, config, budget):
+                    emitted = True
+                    yield part
+                return
+            except Exception as exc:
+                if emitted:
+                    raise
+                if _key_error(exc):
+                    _KEY_COOLDOWN[key] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+                    if key != keys[-1]:
+                        continue
+                if _try_render(exc):
+                    async for part in _stream_turn_with_fallback(_render_client(), contents, config, budget):
+                        yield part
+                    return
+                raise
     aio = getattr(client, "aio", None)
     has_aio_stream = aio is not None and hasattr(getattr(aio, "models", None), "generate_content_stream")
     sync_models = getattr(client, "models", None)

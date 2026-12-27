@@ -34,7 +34,7 @@ async def _run_gemini_conversation(
     client_factory: Optional[GeminiClientFactory] = None,
 ) -> Tuple[str, List[Dict[str, Any]], Optional[Dict[str, int]]]:
     """Chạy vòng lặp hỏi-đáp Gemini kèm Function Calling song song và Model Fallback."""
-    if not settings.GEMINI_API_KEY.strip():
+    if not gemini_transport.configured_keys():
         return (
             "Trợ lý AI chưa được cấu hình `GEMINI_API_KEY` ở máy chủ. "
             "Vui lòng thêm `GEMINI_API_KEY` vào file `.env` của `chatbot-service` để kích hoạt hội thoại thông minh.",
@@ -43,7 +43,7 @@ async def _run_gemini_conversation(
         )
 
     factory = client_factory or gemini_transport._default_client_factory
-    client = factory(settings.GEMINI_API_KEY.strip())
+    client = gemini_transport.KeyPool(factory)
     budget = ChatBudget()
     tools = _build_gemini_tools(user_role)
 

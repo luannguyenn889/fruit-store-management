@@ -1,0 +1,14 @@
+:80 {
+    @mock path /api/v1/payments/callback /api/v1/payments/callback/
+    handle @mock {
+        respond 404
+    }
+    handle /api/* {
+        reverse_proxy gateway:8000
+    }
+    handle {
+        root * /srv
+        try_files {path} /index.html
+        file_server
+    }
+}
